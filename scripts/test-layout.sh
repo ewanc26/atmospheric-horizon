@@ -17,7 +17,7 @@ make_file() {
   : >"$path"
 }
 
-# A valid tree with both migrated crates, the Cargo target exceptions and the
+# A valid tree with every migrated crate, the Cargo target exceptions and the
 # mixin helper scope.
 for path in \
   crates/atmospheric/src/lib.rs \
@@ -28,6 +28,10 @@ for path in \
   crates/atmospheric-server/src/lib.rs \
   crates/atmospheric-server/src/api/mod.rs \
   crates/atmospheric-server/src/api/router.rs \
+  crates/atmospheric-bridge/src/lib.rs \
+  crates/atmospheric-bridge/src/main.rs \
+  crates/atmospheric-bridge/src/http/mod.rs \
+  crates/atmospheric-bridge/src/http/router.rs \
   crates/atmospheric/examples/pds_check.rs \
   mixins/atmospheric/runtime.rs \
   mixins/atmospheric/colibri/join.rs; do
@@ -85,5 +89,15 @@ expect_failure "flat server crate root" \
   "crates/atmospheric-server/src/flat.rs: crate-root modules must live in a scope directory"
 rm -f "$fixture/crates/atmospheric-server/src/flat.rs"
 
+make_file crates/atmospheric-bridge/src/flat.rs
+expect_failure "flat bridge crate root" \
+  "crates/atmospheric-bridge/src/flat.rs: crate-root modules must live in a scope directory"
+rm -f "$fixture/crates/atmospheric-bridge/src/flat.rs"
+
+make_file crates/atmospheric-bridge/src/http/bad_name.rs
+expect_failure "multi-word bridge atom" \
+  "crates/atmospheric-bridge/src/http/bad_name.rs: Rust file names must be a single lowercase word plus .rs"
+rm -f "$fixture/crates/atmospheric-bridge/src/http/bad_name.rs"
+
 check_passes
-printf 'layout tests: valid fixture and 5 violations handled\n'
+printf 'layout tests: valid fixture and 7 violations handled\n'
