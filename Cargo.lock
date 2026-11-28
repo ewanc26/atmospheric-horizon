@@ -81,6 +81,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "atmospheric-bridge"
+version = "0.13.0"
+dependencies = [
+ "atmospheric",
+ "axum",
+ "http-body-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "atmospheric-horizon"
 version = "0.13.0"
 

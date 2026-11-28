@@ -14,5 +14,5 @@ description = "AT Protocol (Bluesky) integration for Horizon, the Rust rewrite o
 path = "mixins/atmospheric/runtime.rs"
 
 [workspace]
-members = ["crates/atmospheric", "crates/atmospheric-server"]
+members = ["crates/atmospheric", "crates/atmospheric-server", "crates/atmospheric-bridge"]
 resolver = "2"

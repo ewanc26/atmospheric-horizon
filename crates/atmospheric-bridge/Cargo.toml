@@ -1,0 +1,23 @@
+[package]
+name = "atmospheric-bridge"
+authors = ["Ewan Croft (ewanc26)"]
+version = "0.13.0"
+edition = "2024"
+rust-version = "1.95"
+license = "AGPL-3.0-only"
+description = "Loopback HTTP transport for the atmospheric worker's Command/Event protocol"
+
+[dependencies]
+# The unchanged worker and its Command/Event wire types. The bridge performs
+# no AT Protocol I/O of its own; it only moves the same JSON over loopback.
+atmospheric = { path = "../atmospheric" }
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+# `raw_value` keeps each event as the exact string serde writes on the
+# stdio pipe, so `/events` carries it byte-for-byte (no key re-ordering).
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
