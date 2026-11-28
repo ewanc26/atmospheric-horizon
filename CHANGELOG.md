@@ -12,6 +12,10 @@ the GitHub Release. See the release section of `docs/ARCHITECTURE.md`.
 
 ## [Unreleased]
 
+### Added
+
+- Experimental `atmospheric-bridge` crate and binary (Pumpkin port stage 1A): runs the unchanged worker and carries its Command/Event JSON over a loopback-only HTTP listener — `POST /command` (202 + event cursor), `GET /events` (non-destructive cursor read with optional long poll) and `GET /healthz` — with a `Host` allowlist, required JSON bodies and an optional `ATMOSPHERIC_BRIDGE_TOKEN` bearer token. The stdio `atmospheric-worker` is unchanged; the bridge is not yet packaged by the release workflow.
+
 ## [0.13.0] — 2026-11-25
 
 Thirteenth tagged release. Adds the Ledger of Decisions: a signed, privacy-preserving moderation record foundation in the optional `atmospheric-server` sidecar, with no change to Horizon's API or native/client halves.

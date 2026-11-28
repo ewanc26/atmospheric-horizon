@@ -129,13 +129,17 @@ support and remain deferred.
 
 The optional `atmospheric-server` binary is not in this diagram: it is a separate HTTP process run by the Minecraft server operator, with no game imports. It owns the shared player UUID-to-DID map described under M35 below; browser linking adds the outbound OAuth requests described under M39, and M46 publishes the public `at.atpcraft.*` lexicons.
 
+The experimental `atmospheric-bridge` binary is not in this diagram either: it replaces the game-side pipe for hosts that cannot own a child's stdio (stage 1A of the Pumpkin port) and carries the same channel pair over loopback HTTP. See "Stage 1A: the loopback HTTP transport" below.
+
 ## Source layout
 
-All Rust source follows `<scope>/[<subscope>/]<atom>.rs`: the directory names the domain scope, the final file is a single-word atom, and `mod.rs` only declares the scope. The injected module and Cargo entry points keep their required paths, and crate-root re-exports preserve the public protocol module paths. `scripts/check-layout.sh` is the dependency-free CI guard: it rejects non-atom Rust filenames everywhere, requires scope placement and `mod.rs` in both Rust crates, and keeps explicit exceptions for Cargo target paths such as `atmospheric-worker.rs`.
+All Rust source follows `<scope>/[<subscope>/]<atom>.rs`: the directory names the domain scope, the final file is a single-word atom, and `mod.rs` only declares the scope. The injected module and Cargo entry points keep their required paths, and crate-root re-exports preserve the public protocol module paths. `scripts/check-layout.sh` is the dependency-free CI guard: it rejects non-atom Rust filenames everywhere, requires scope placement and `mod.rs` in every Rust crate, and keeps explicit exceptions for Cargo target paths such as `atmospheric-worker.rs`.
 
 `crates/atmospheric-server` uses the same rule: `api/` holds the router, state and handler atoms (including M46's `lexicon` handler); `browser/` the one-time link state; `continuity/` the #190 DID snapshots and events; `decision/` the #199 ledger; `error/` the HTTP error mapping; `labeler/` the M56–M58 signing, key, log, state, query and stream atoms; `model/` the wire types and validation; `oauth/` the client, DPoP, resolver and encoding atoms; `page/` the browser HTML; and `store/` the in-memory store plus atomic file persistence. The compile-time lexicon documents live in `crates/atmospheric-server/lexicons/`. The public `app`, `ServerConfig`, `model`, `oauth` and `store` paths are unchanged.
 
 `crates/atmospheric` now follows the same rule: `account/` holds `identity`, `oauth`, `plc` and `session`; `base/` holds `config`, `error`, `records`, `signing` and `tid`; `decision/` holds the #199 `record` and `subject` atoms; `social/` holds the Bluesky read/write and digest atoms; `colibri/bridge.rs` holds the bridge; and `worker/service.rs` owns the worker. Public paths such as `atmospheric::oauth`, `atmospheric::records` and `atmospheric::worker` are unchanged.
+
+`crates/atmospheric-bridge` follows it too: `bridge/worker.rs` spawns the worker and pumps its events, `http/` holds the `router`, `guard`, `reply` and one atom per route (`command`, `events`, `health`), `journal/buffer.rs` the sequence-numbered event buffer, and `listen/address.rs` the loopback-only listen check and `Host` allowlist.
 
 The mixin helpers now follow the same rule: `colibri/` holds `join`, `leave` and `notice`; `gate/` holds `login`; the remaining helpers are single-word atoms at the mixin scope root.
 
@@ -256,6 +260,88 @@ storage folder; the boundary stays exactly as it is either way.
 
 M2's standalone end-to-end proof still runs the worker against a real PDS —
 see "Manual check" below.
+
+### Stage 1A: the loopback HTTP transport (`crates/atmospheric-bridge`)
+
+The Pumpkin port replaces only the host-specific mixin layer. A Pumpkin WASM
+plugin cannot spawn a child and own its stdio, but it can make `wasi:http`
+requests to loopback, so `atmospheric-bridge` runs the **unchanged**
+`atmospheric::worker::spawn` in-process and carries the same channel pair over
+HTTP. It is a host transport like the stdio binary, not a protocol layer: it
+performs no AT Protocol, identity-service or disk I/O of its own, and every
+such operation stays in `worker/service.rs`. Its only socket is the loopback
+listener. The stdio `atmospheric-worker` and the Horizon attach path are
+unchanged.
+
+```text
+host plugin ──POST /command──▶ ┌ atmospheric-bridge ─────────────────────┐
+ (wasi:http,                   │ Sender<Command> ─▶ worker thread (tokio) │──▶ PDS, AppView,
+  loopback)  ◀─GET /events──── │ Journal ◀─ pump thread ◀─ Receiver<Event>│    identity service
+                               └──────────────────────────────────────────┘
+```
+
+**Why ack + cursor, not request/response.** Worker events carry no command
+correlation, several are unsolicited (startup session state, the notification
+timer, Colibri stream updates, OAuth completion), and one command can produce
+zero or several events. So `POST /command` only acknowledges, and the events
+are read from a cursor:
+
+- `POST /command` — body is one JSON `Command` exactly as on a stdio line
+  (serde externally tagged: `"Login"`, `{"PostText":{"text":"hi"}}`),
+  `Content-Type: application/json` required, at most 16 MiB. Replies:
+  `202 {"accepted":true,"cursor":N,"instance":"…"}`, where `N` is the newest
+  event sequence number at the moment the command was queued, so everything it
+  causes has `seq > N`; `400 {"error":"bad_command","message":…}` for a body
+  that does not parse as exactly one command (unlike stdio, nothing is emitted
+  into the event stream); `415 unsupported_media_type`;
+  `413` above the body limit; `503 worker_stopped` once the worker has shut
+  down.
+- `GET /events?after=N&wait_ms=W&limit=L` — every buffered event with
+  `seq > N` (default 0), at most `L` (default 256, max 1024). With `W > 0`
+  (max 30 000) and nothing newer, the request waits until an event arrives,
+  the worker stops, or `W` elapses. Reply:
+  `{"events":[{"seq":1,"event":{"Session":"LoggedOut"}},…],"next":M,"missed":K,"reset":false,"stopped":false,"instance":"…"}`.
+  `event` is byte-for-byte the stdio event JSON. Reads are non-destructive;
+  pass `next` as the next `after`. The journal keeps the newest 4096 events;
+  `missed` counts events newer than `after` that had already been dropped.
+  A cursor ahead of the newest event (left over from an earlier process)
+  restarts from 0 with `reset: true`; sequence numbers restart at 1 per
+  process, and `instance` changes with it, so a client that sees a new
+  `instance` should reset its cursor. Startup events (`Session`,
+  `JoinGateState`, resume results) are buffered from the first moment, so a
+  host that connects late still reads them from `after=0`.
+- `GET /healthz` — `200 {"ok":true,"worker":"running","version":…}`, or
+  `503` with `"worker":"stopped"` after `Shutdown`. Never token-gated and
+  carries no account data.
+- Anything else: `404 {"error":"not_found"}` (or `405` for a wrong method).
+
+**Guards.** The listen address (`--listen`/`ATMOSPHERIC_BRIDGE_ADDR`, default
+`127.0.0.1:8788`) must be loopback or the binary exits with status 1. Loopback
+alone does not stop a DNS-rebound browser page, so every route also requires a
+`Host` of `127.0.0.1`, `localhost` or `[::1]` with the actually bound port
+(`403 forbidden_host`). Requiring `application/json` keeps browsers from
+sending commands as CORS simple requests. When `ATMOSPHERIC_BRIDGE_TOKEN` is
+set, `/command` and `/events` require `Authorization: Bearer <token>`
+(`401 unauthorized` with `WWW-Authenticate: Bearer`), compared in constant
+time. `/events` is gated as well as `/command` because the stream carries
+DIDs, OAuth authorize URLs and one-time link and skin URLs. The token is read
+from the environment only — never argv, which `ps` shows — and the bridge
+never prints the token, command bodies or parse errors (which can quote body
+fragments such as a `SaveConfig` app password); those go only to the caller.
+
+**Lifecycle.** The bridge binds before it starts the worker, so a taken port
+fails fast. `Shutdown` over HTTP drops the command sender (further commands get
+`503`); SIGINT/SIGTERM send `Shutdown`. When the worker thread ends for any
+reason its event sender drops, the pump marks the journal stopped, waiting
+long polls return with `stopped: true`, and the listener shuts down
+gracefully; the process then exits 0.
+
+The tests drive a real worker on an empty data dir, so no network is touched:
+`tests/http.rs` pins the startup events and a `ServerAccountStatus` round trip
+against serde's own `Event` encoding (stdio parity), plus the framing, guard
+and shutdown errors; `tests/process.rs` spawns the binary on a port-0 listener
+and speaks plain HTTP/1.1 to it. Packaging the bridge in `release.yml` is left
+to a later stage.
 
 ### What the worker does with each command (M2)
 
