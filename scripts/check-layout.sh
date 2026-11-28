@@ -42,6 +42,8 @@ scope_roots=(
   "crates/atmospheric/examples"
   "crates/atmospheric-server/src"
   "crates/atmospheric-server/tests"
+  "crates/atmospheric-bridge/src"
+  "crates/atmospheric-bridge/tests"
   "mixins"
 )
 for root in "${scope_roots[@]}"; do
@@ -56,12 +58,13 @@ for root in "${scope_roots[@]}"; do
   done < <(find "$root" -type d -print0)
 done
 
-# Both Rust crates are fully migrated: implementation atoms live in scopes,
+# Every Rust crate is fully migrated: implementation atoms live in scopes,
 # and each scope directory has its mod.rs declaration. Cargo's `bin/` target
 # directory is not a Rust module scope.
 migrated_roots=(
   "crates/atmospheric/src"
   "crates/atmospheric-server/src"
+  "crates/atmospheric-bridge/src"
 )
 for root in "${migrated_roots[@]}"; do
   if [[ ! -d "$root" ]]; then

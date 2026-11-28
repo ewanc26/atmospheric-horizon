@@ -49,7 +49,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked
 ```
 
-The dependency-free layout check and its isolated fixture test run in CI's `check` job. The check enforces single-word Rust filenames everywhere plus scope placement and `mod.rs` declarations in both Rust crates.
+The dependency-free layout check and its isolated fixture test run in CI's `check` job. The check enforces single-word Rust filenames everywhere plus scope placement and `mod.rs` declarations in every Rust crate (`atmospheric`, `atmospheric-server` and `atmospheric-bridge`).
 
 Native staging against the pinned Horizon export (when the horizon-mixins tooling is set up locally):
 
