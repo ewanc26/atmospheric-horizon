@@ -6,18 +6,20 @@
 //! enqueue notices for the scheduler.
 
 use pumpkin_plugin_api::events::{
-    AsyncPlayerPreLoginEvent, EventHandler, EventPriority, PlayerChatEvent, PlayerJoinEvent,
-    PlayerLeaveEvent,
+    AsyncPlayerPreLoginEvent, EventHandler, EventPriority, PlayerChatEvent,
+    PlayerCustomPayloadEvent, PlayerJoinEvent, PlayerLeaveEvent,
 };
 use pumpkin_plugin_api::text::TextComponent;
+use pumpkin_plugin_api::uuid;
 use pumpkin_plugin_api::wit::pumpkin::plugin::event::{
-    AsyncPlayerPreLoginEventData, PlayerChatEventData, PlayerJoinEventData, PlayerLeaveEventData,
+    AsyncPlayerPreLoginEventData, PlayerChatEventData, PlayerCustomPayloadEventData,
+    PlayerJoinEventData, PlayerLeaveEventData,
 };
 use pumpkin_plugin_api::{Context, Server};
 
 use crate::config::settings::ChatMirror;
 
-use super::{metadata, runtime, work::Request};
+use super::{companion, metadata, runtime, work::Request};
 
 const GATE_OFFLINE: &str = "Atmospheric is verifying join permissions; please reconnect shortly.";
 const GATE_DENIED: &str = "You are not permitted on this server.";
@@ -31,6 +33,7 @@ pub fn register(context: &Context) {
     let _ = context.register_event_handler(ChatMirrorHandler, EventPriority::Normal, false);
     let _ = context.register_event_handler(JoinNotice, EventPriority::Normal, false);
     let _ = context.register_event_handler(LeaveNotice, EventPriority::Normal, false);
+    let _ = context.register_event_handler(CompanionPayload, EventPriority::Normal, false);
 }
 
 fn refuse(data: &mut AsyncPlayerPreLoginEventData, reason: &str) {
@@ -138,6 +141,35 @@ impl EventHandler<PlayerLeaveEvent> for LeaveNotice {
                 "{} left the game",
                 data.player.get_name()
             ))));
+        }
+        data
+    }
+}
+
+/// Inbound companion commands. This handler only reassembles bytes and
+/// enqueues work; the scheduler performs every bridge call. The UUID comes
+/// from the authenticated Pumpkin player, never from the client payload.
+struct CompanionPayload;
+
+impl EventHandler<PlayerCustomPayloadEvent> for CompanionPayload {
+    fn handle(
+        &self,
+        _server: Server,
+        data: PlayerCustomPayloadEventData,
+    ) -> PlayerCustomPayloadEventData {
+        if data.channel != companion::CHANNEL {
+            return data;
+        }
+        let player_uuid = uuid::to_string(data.player.get_id());
+        let player_name = data.player.get_name();
+        if let Ok(Some(json)) = companion::collect(&player_uuid, &data.data)
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(&json)
+            && let Ok(request) = Request::from_companion_json(&value, &player_uuid, &player_name)
+        {
+            runtime::runtime().queue(runtime::Work {
+                request,
+                target: None,
+            });
         }
         data
     }

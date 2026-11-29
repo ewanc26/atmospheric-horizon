@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::bridge::{event_kind, field, field_bool, field_str};
 
+use super::companion;
 use super::runtime::{self, Work};
 use super::work::Request;
 
@@ -55,7 +56,13 @@ fn tick(server: Server) {
     }
 
     if let Some(work) = rt.expire_active(rt.response_timeout()) {
-        if let Some(target) = work.target.as_deref() {
+        if work.request.is_companion() {
+            if let Some(uuid) = work.request.companion_uuid()
+                && let Some(id) = work.request.request_id()
+            {
+                companion::send_failed(&server, uuid, id, "Atmospheric did not answer in time.");
+            }
+        } else if let Some(target) = work.target.as_deref() {
             runtime::tell_player(&server, target, "Atmospheric did not answer in time.");
         }
         if let Request::JoinGateCheck { request_id, .. } = work.request {
@@ -84,7 +91,18 @@ fn tick(server: Server) {
                 }
             }
             Err(_) => {
-                if let Some(target) = work.target.as_deref() {
+                if work.request.is_companion() {
+                    if let Some(uuid) = work.request.companion_uuid()
+                        && let Some(id) = work.request.request_id()
+                    {
+                        companion::send_failed(
+                            &server,
+                            uuid,
+                            id,
+                            "The atmospheric bridge is unavailable.",
+                        );
+                    }
+                } else if let Some(target) = work.target.as_deref() {
                     runtime::tell_player(&server, target, "The atmospheric bridge is unavailable.");
                 }
                 if let Request::JoinGateCheck { request_id, .. } = work.request {
@@ -120,12 +138,19 @@ fn apply_active(event: &Value, server: &Server) -> bool {
     let Some((work, _)) = rt.active() else {
         return false;
     };
-    let failed = event_kind(event) == Some("Failed");
+    let failed = matches!(event_kind(event), Some("Failed" | "PlayerSessionFailed"));
     if !failed && !work.request.matches(event) {
+        return false;
+    }
+    if failed && event_kind(event) == Some("PlayerSessionFailed") && !work.request.matches(event) {
         return false;
     }
 
     rt.finish();
+    if work.request.is_companion() {
+        companion::relay_event(server, event);
+        return true;
+    }
     match work.request {
         Request::JoinGateCheck { request_id, .. } => {
             if !failed {
@@ -160,13 +185,24 @@ fn apply_active(event: &Value, server: &Server) -> bool {
     true
 }
 
-fn apply_event(event: &Value, _server: &Server) {
+fn apply_event(event: &Value, server: &Server) {
     match event_kind(event) {
         Some("JoinGateState") => apply_join_gate(event),
         Some("Notifications") => apply_notifications(event),
         // Never log a Failed message: it may carry a capability URL. The
         // requester, if any, saw it through `apply_active` already.
         Some("Failed") => log(LogLevel::Warn, "the atmospheric worker reported an error"),
+        // Per-player replies can arrive before their active request is
+        // installed (authorize and logging-in notices do), so relay them by
+        // UUID even when no request matched. The relay never logs or broadcasts.
+        Some("PlayerSessionAuthorize")
+        | Some("PlayerSessionStatus")
+        | Some("PlayerSessionReady")
+        | Some("PlayerSessionFailed")
+        | Some("PlayerPosted")
+        | Some("PlayerDataFetched")
+        | Some("PlayerSkinImage")
+        | Some("PlayerStatus") => companion::relay_event(server, event),
         // A decision without a live request is stale (usually from an earlier
         // worker instance). It can contain a link URL, so it is dropped here.
         Some("JoinGateDecision")
