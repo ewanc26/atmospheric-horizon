@@ -143,6 +143,11 @@ fn run(
     if !allowed {
         return Err("That command is limited to server operators.".into());
     }
+    if request.is_write() && !runtime::runtime().may_write_as_operator(sender, server) {
+        return Err(
+            "Writes through the worker account require the configured operator UUID.".into(),
+        );
+    }
     let target = sender.as_player().map(|player| player.get_name());
     runtime::runtime().queue(Work { request, target });
     tell(sender, "Queued; the result will appear here shortly.");
