@@ -7,8 +7,8 @@
 //! the crate testable without a game.
 
 use crate::{
-    Command, Config, Event, ImagePostTarget, LabelerPlayer, PlayerAspect, SweepPlayer, actions,
-    card, chats,
+    Command, Config, Event, ImagePostTarget, LabelerPlayer, PlayerAspect, PlayerSessionState,
+    SweepPlayer, actions, card, chats,
     colibri::{self, ChannelRef, StreamEvent},
     error::AtmosphericError,
     graph, identity, interactions, labeler,
@@ -27,6 +27,7 @@ use crate::{
 };
 use base64::Engine as _;
 use ed25519_dalek::VerifyingKey;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
@@ -46,6 +47,10 @@ pub const SNAPSHOT_STATE_FILE: &str = "snapshot-state.json";
 pub const SESSION_FILE: &str = "session.json";
 /// The separate server account's persisted session (M25), same folder.
 pub const SERVER_SESSION_FILE: &str = "server-session.json";
+/// Per-player sessions for the Fabric companion, keyed by canonical UUID.
+/// Kept apart from the original single-player files so existing installs are
+/// unchanged.
+pub const PLAYER_SESSIONS_FILE: &str = "player-sessions.json";
 /// Where verified skin/cape blobs downloaded by M14 reads are saved.
 pub const SKINS_DIR: &str = "skins";
 
@@ -210,6 +215,7 @@ pub fn spawn(
                 // tokens) if there are any.
                 worker.try_resume().await;
                 worker.try_resume_server().await;
+                worker.try_resume_player_sessions().await;
                 // The notification poll timer (M4): ticks at the configured
                 // interval once logged in; before that the ticks are no-ops.
                 let mut poll =
@@ -246,6 +252,7 @@ pub fn spawn(
                         result = oauth_rx.recv() => {
                             match result {
                                 Some((target, Ok(login))) => {
+                                    let is_server = matches!(target, OAuthTarget::Server);
                                     worker.finish_login_oauth(target, login).await;
                                     if worker.is_logged_in() {
                                         poll = tokio::time::interval(Duration::from_secs(
@@ -255,9 +262,7 @@ pub fn spawn(
                                             tokio::time::MissedTickBehavior::Delay,
                                         );
                                     }
-                                    if target == OAuthTarget::Server
-                                        && worker.server_agent.is_some()
-                                    {
+                                    if is_server && worker.server_agent.is_some() {
                                         let period = server_token_refresh_period(
                                             worker.server_token_refresh_secs,
                                         );
@@ -281,6 +286,15 @@ pub fn spawn(
                                             message: error.to_string(),
                                         },
                                     ),
+                                    OAuthTarget::PlayerSession {
+                                        request_id,
+                                        player_uuid,
+                                        ..
+                                    } => worker.emit(Event::PlayerSessionFailed {
+                                        request_id,
+                                        player_uuid,
+                                        message: redact_capability_urls(&error.to_string()),
+                                    }),
                                 },
                                 None => {}
                             }
@@ -309,11 +323,51 @@ struct SnapshotState {
     version: i64,
 }
 
-/// Which session a finished OAuth login belongs to (M25).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which session a finished OAuth login belongs to (M25, per-player #P1).
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum OAuthTarget {
     Player,
     Server,
+    PlayerSession {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+    },
+}
+
+/// Persisted per-player sessions. The version field allows a future additive
+/// migration without touching `session.json` or `server-session.json`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct StoredPlayerSessions {
+    #[serde(default)]
+    version: u8,
+    #[serde(default)]
+    sessions: HashMap<String, StoredSession>,
+}
+
+/// One live player session owned by the worker. The DPoP key and refresh
+/// token never leave this process; the game plugin only sees status events.
+struct PlayerSession {
+    // `Option` only while one write is temporarily using this agent on the
+    // worker's shared code path; between commands every live session has one.
+    agent: Option<Agent>,
+    did: String,
+    handle: String,
+    stored: StoredSession,
+    dpop: SharedDpop,
+}
+
+/// A temporarily removed player session plus the worker's previous single
+/// session fields. Restored after every player-scoped write so the original
+/// operator session and server account are never lost.
+struct SessionSwap {
+    uuid: String,
+    player: PlayerSession,
+    agent: Option<Agent>,
+    did: Option<String>,
+    dpop: SharedDpop,
+    stored_session: Option<StoredSession>,
+    identifier: String,
 }
 
 /// Cached member DIDs for one list/AppView pair (M52).
@@ -397,6 +451,10 @@ struct Worker {
     server_handle: Option<String>,
     /// The persisted server-account session, if any.
     server_stored_session: Option<StoredSession>,
+    /// Live sessions for linked players, keyed by canonical UUID.
+    player_sessions: HashMap<String, PlayerSession>,
+    /// Persisted per-player sessions, loaded at startup and saved on change.
+    stored_player_sessions: StoredPlayerSessions,
     /// DPoP state for the server account, separate from the player's.
     server_dpop: SharedDpop,
     /// `chat_server_id` from the settings file, refreshed at login.
@@ -578,6 +636,11 @@ impl Worker {
             std::fs::read_to_string(options.storage_dir.join(SERVER_SESSION_FILE))
                 .ok()
                 .and_then(|raw| serde_json::from_str(&raw).ok());
+        let stored_player_sessions =
+            std::fs::read_to_string(options.storage_dir.join(PLAYER_SESSIONS_FILE))
+                .ok()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
         Self {
             storage_dir: options.storage_dir,
             agent: None,
@@ -600,6 +663,8 @@ impl Worker {
             server_did: None,
             server_handle: None,
             server_stored_session,
+            player_sessions: HashMap::new(),
+            stored_player_sessions,
             server_dpop: oauth::new_shared_dpop(),
             chat_server_id: Config::default().chat_server_id,
             identifier: String::new(),
@@ -1205,7 +1270,664 @@ impl Worker {
                     Err(error) => self.fail(error.to_string()),
                 }
             }
+            Command::PlayerSessionStart {
+                request_id,
+                player_uuid,
+                player_name,
+                handle,
+            } => self.start_player_session_oauth(request_id, &player_uuid, &player_name, handle),
+            Command::PlayerSessionStatus {
+                request_id,
+                player_uuid,
+                player_name,
+            } => {
+                self.emit_player_session_status(request_id, &player_uuid, &player_name)
+                    .await
+            }
+            Command::PlayerSessionLogout {
+                request_id,
+                player_uuid,
+            } => self.logout_player_session(request_id, &player_uuid),
+            Command::PlayerPostText {
+                request_id,
+                player_uuid,
+                player_name,
+                text,
+            } => {
+                self.player_post_text(request_id, &player_uuid, &player_name, &text)
+                    .await
+            }
+            Command::PlayerPostImage {
+                request_id,
+                player_uuid,
+                player_name,
+                png_base64,
+                alt_text,
+                text,
+                automatic,
+            } => {
+                self.player_post_image(
+                    request_id,
+                    &player_uuid,
+                    &player_name,
+                    &png_base64,
+                    &alt_text,
+                    text.as_deref(),
+                    automatic,
+                )
+                .await
+            }
+            Command::PlayerPostSnapshot {
+                request_id,
+                player_uuid,
+                player_name,
+            } => {
+                self.player_post_snapshot(request_id, &player_uuid, &player_name)
+                    .await
+            }
+            Command::PlayerFetchPlayerData {
+                request_id,
+                player_uuid,
+                player_name,
+            } => {
+                self.player_fetch_data(request_id, &player_uuid, &player_name)
+                    .await
+            }
+            Command::PlayerPublishSkin {
+                request_id,
+                player_uuid,
+                player_name,
+                png_base64,
+                cape_base64,
+                model,
+            } => {
+                self.player_publish_skin(
+                    request_id,
+                    &player_uuid,
+                    &player_name,
+                    &png_base64,
+                    cape_base64.as_deref(),
+                    &model,
+                )
+                .await
+            }
         }
+    }
+
+    // --- Per-player companion session helpers. ---------------------------
+    // All ATProto material stays in this process. The plugin sees only the
+    // request-correlated events below, and every write is checked against the
+    // identity service's UUID -> DID link before it runs.
+
+    fn fail_player(&self, request_id: u64, player_uuid: &str, message: impl AsRef<str>) {
+        self.emit(Event::PlayerSessionFailed {
+            request_id,
+            player_uuid: player_uuid.to_owned(),
+            message: redact_capability_urls(message.as_ref()),
+        });
+    }
+
+    async fn linked_did_for(
+        &self,
+        player_uuid: &str,
+        player_name: &str,
+    ) -> crate::error::Result<String> {
+        let config = self.load_config()?;
+        if config.server_api_url.trim().is_empty() {
+            return Err(AtmosphericError::Message(
+                "server_api_url is not configured; per-player sessions need the identity service"
+                    .into(),
+            ));
+        }
+        match identity::fetch_link(&self.http, &config.server_api_url, player_uuid).await? {
+            Some(link) => Ok(link.did),
+            None => Err(AtmosphericError::Message(format!(
+                "{player_name} is not linked to a Bluesky account"
+            ))),
+        }
+    }
+
+    async fn verify_player_link(
+        &self,
+        player_uuid: &str,
+        player_name: &str,
+        session_did: &str,
+    ) -> std::result::Result<(), String> {
+        match self.linked_did_for(player_uuid, player_name).await {
+            Ok(did) if did == session_did => Ok(()),
+            Ok(did) => Err(format!(
+                "{player_name} is linked to {did}, not the session account; re-link or log in again"
+            )),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    async fn emit_player_session_status(
+        &mut self,
+        request_id: u64,
+        player_uuid: &str,
+        player_name: &str,
+    ) {
+        let linked = match self.linked_did_for(player_uuid, player_name).await {
+            Ok(did) => Some(did),
+            Err(error) => {
+                let message = error.to_string();
+                let state = if message.contains("not linked") {
+                    PlayerSessionState::NotLinked
+                } else {
+                    PlayerSessionState::Failed {
+                        message: redact_capability_urls(&message),
+                    }
+                };
+                self.emit(Event::PlayerSessionStatus {
+                    request_id,
+                    player_uuid: player_uuid.to_owned(),
+                    player_name: player_name.to_owned(),
+                    state,
+                });
+                return;
+            }
+        };
+        let state = match (linked, self.player_sessions.get(player_uuid)) {
+            (None, _) => PlayerSessionState::NotLinked,
+            (Some(_), None) => PlayerSessionState::LoggedOut,
+            (Some(did), Some(session)) if did != session.did => PlayerSessionState::Failed {
+                message: "the linked DID changed; log in again".into(),
+            },
+            (Some(did), Some(session)) => PlayerSessionState::LoggedIn {
+                did,
+                handle: session.handle.clone(),
+            },
+        };
+        self.emit(Event::PlayerSessionStatus {
+            request_id,
+            player_uuid: player_uuid.to_owned(),
+            player_name: player_name.to_owned(),
+            state,
+        });
+    }
+
+    fn logout_player_session(&mut self, request_id: u64, player_uuid: &str) {
+        self.player_sessions.remove(player_uuid);
+        self.stored_player_sessions.sessions.remove(player_uuid);
+        if let Err(error) = self.save_player_sessions() {
+            self.fail_player(
+                request_id,
+                player_uuid,
+                format!("could not save session files: {error}"),
+            );
+            return;
+        }
+        self.emit(Event::PlayerStatus {
+            request_id,
+            player_uuid: player_uuid.to_owned(),
+            text: "ATProto session closed.".into(),
+        });
+    }
+
+    /// Refresh one player's DPoP token when it is close to expiry.
+    async fn ensure_player_oauth_fresh(&mut self, request_id: u64, player_uuid: &str) {
+        let needs_refresh = self
+            .player_sessions
+            .get(player_uuid)
+            .and_then(|session| session.dpop.lock().unwrap().clone())
+            .is_some_and(|state| state.expires_within(60));
+        if !needs_refresh {
+            return;
+        }
+        let (state, oauth) = match self.player_sessions.get(player_uuid) {
+            Some(session) => (
+                session.dpop.lock().unwrap().clone(),
+                session.stored.oauth.clone(),
+            ),
+            None => return,
+        };
+        let (Some(state), Some(oauth)) = (state, oauth) else {
+            return;
+        };
+        match oauth::refresh(
+            &self.http,
+            &oauth.token_endpoint,
+            &oauth.client_id,
+            &state.refresh_token,
+            &state.key,
+        )
+        .await
+        {
+            Ok(tokens) => {
+                if let Some(session) = self.player_sessions.get_mut(player_uuid) {
+                    *session.dpop.lock().unwrap() =
+                        Some(DpopState::from_tokens(state.key, &tokens));
+                    session.stored.refresh_jwt = tokens
+                        .refresh_token
+                        .clone()
+                        .unwrap_or_else(|| session.stored.refresh_jwt.clone());
+                    self.stored_player_sessions
+                        .sessions
+                        .insert(player_uuid.to_owned(), session.stored.clone());
+                }
+                if let Err(error) = self.save_player_sessions() {
+                    self.fail_player(
+                        request_id,
+                        player_uuid,
+                        format!("could not persist the refreshed session: {error}"),
+                    );
+                }
+            }
+            Err(error) => self.fail_player(request_id, player_uuid, error.to_string()),
+        }
+    }
+
+    fn swap_in_player_session(&mut self, player_uuid: &str) -> Option<SessionSwap> {
+        let mut player = self.player_sessions.remove(player_uuid)?;
+        let agent = player.agent.take()?;
+        let swap = SessionSwap {
+            uuid: player_uuid.to_owned(),
+            player,
+            agent: self.agent.take(),
+            did: self.did.take(),
+            dpop: self.dpop.clone(),
+            stored_session: self.stored_session.clone(),
+            identifier: self.identifier.clone(),
+        };
+        self.agent = Some(agent);
+        self.did = Some(swap.player.did.clone());
+        self.dpop = swap.player.dpop.clone();
+        self.stored_session = Some(swap.player.stored.clone());
+        self.identifier = swap.player.handle.clone();
+        Some(swap)
+    }
+
+    fn restore_player_session(&mut self, mut swap: SessionSwap) {
+        if let Some(agent) = self.agent.take() {
+            swap.player.agent = Some(agent);
+        }
+        if let Some(did) = self.did.take() {
+            swap.player.did = did;
+        }
+        if let Some(stored) = self.stored_session.take() {
+            swap.player.stored = stored;
+        }
+        swap.player.dpop = self.dpop.clone();
+        self.agent = swap.agent.take();
+        self.did = swap.did.take();
+        self.dpop = swap.dpop.clone();
+        self.stored_session = swap.stored_session.take();
+        self.identifier = swap.identifier.clone();
+        self.player_sessions.insert(swap.uuid.clone(), swap.player);
+    }
+
+    /// Prepare a player-scoped write: refresh, bind the session, and check the
+    /// identity-service link. The caller must always call
+    /// `restore_player_session` with the returned swap.
+    async fn begin_player_write(
+        &mut self,
+        request_id: u64,
+        player_uuid: &str,
+        player_name: &str,
+    ) -> Option<SessionSwap> {
+        self.ensure_player_oauth_fresh(request_id, player_uuid)
+            .await;
+        let Some(swap) = self.swap_in_player_session(player_uuid) else {
+            self.fail_player(
+                request_id,
+                player_uuid,
+                "no ATProto session for this player; log in first",
+            );
+            return None;
+        };
+        let did = swap.player.did.clone();
+        match self
+            .verify_player_link(player_uuid, player_name, &did)
+            .await
+        {
+            Ok(()) => Some(swap),
+            Err(message) => {
+                self.restore_player_session(swap);
+                self.fail_player(request_id, player_uuid, message);
+                None
+            }
+        }
+    }
+
+    async fn player_post_text(
+        &mut self,
+        request_id: u64,
+        player_uuid: &str,
+        player_name: &str,
+        text: &str,
+    ) {
+        let Some(swap) = self
+            .begin_player_write(request_id, player_uuid, player_name)
+            .await
+        else {
+            return;
+        };
+        let result = match (self.agent.as_ref(), self.did.as_deref()) {
+            (Some(agent), Some(did)) => actions::post_text(agent, did, text).await,
+            _ => Err(AtmosphericError::NotLoggedIn),
+        };
+        self.restore_player_session(swap);
+        match result {
+            Ok(uri) => self.emit(Event::PlayerPosted {
+                request_id,
+                player_uuid: player_uuid.to_owned(),
+                uri,
+            }),
+            Err(error) => self.fail_player(request_id, player_uuid, error.to_string()),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn player_post_image(
+        &mut self,
+        request_id: u64,
+        player_uuid: &str,
+        player_name: &str,
+        png_base64: &str,
+        alt_text: &str,
+        text: Option<&str>,
+        automatic: bool,
+    ) {
+        if automatic && !self.post_screenshots {
+            self.emit(Event::PlayerStatus {
+                request_id,
+                player_uuid: player_uuid.to_owned(),
+                text: "Automatic screenshot posting is disabled.".into(),
+            });
+            return;
+        }
+        let bytes = match base64::engine::general_purpose::STANDARD.decode(png_base64) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                self.fail_player(
+                    request_id,
+                    player_uuid,
+                    "screenshot is not valid standard base64",
+                );
+                return;
+            }
+        };
+        let limit = actions::image_size_limit(self.image_post_target);
+        if bytes.len() > limit {
+            self.fail_player(
+                request_id,
+                player_uuid,
+                format!("screenshot is {} bytes; the limit is {limit}", bytes.len()),
+            );
+            return;
+        }
+        if actions::image_mime(&bytes).is_none() {
+            self.fail_player(
+                request_id,
+                player_uuid,
+                "screenshot is not a supported image",
+            );
+            return;
+        }
+        let path = self
+            .storage_dir
+            .join(format!("companion-{request_id}-{player_uuid}.png"));
+        if let Err(error) = std::fs::write(&path, &bytes) {
+            self.fail_player(
+                request_id,
+                player_uuid,
+                format!("could not stage screenshot: {error}"),
+            );
+            return;
+        }
+        let Some(swap) = self
+            .begin_player_write(request_id, player_uuid, player_name)
+            .await
+        else {
+            let _ = std::fs::remove_file(&path);
+            return;
+        };
+        let result = self
+            .post_image(&path.to_string_lossy(), alt_text, text)
+            .await;
+        self.restore_player_session(swap);
+        let _ = std::fs::remove_file(&path);
+        match result {
+            Ok(uri) => self.emit(Event::PlayerPosted {
+                request_id,
+                player_uuid: player_uuid.to_owned(),
+                uri,
+            }),
+            Err(error) => self.fail_player(request_id, player_uuid, error.to_string()),
+        }
+    }
+
+    async fn player_post_snapshot(
+        &mut self,
+        request_id: u64,
+        player_uuid: &str,
+        player_name: &str,
+    ) {
+        let Some(swap) = self
+            .begin_player_write(request_id, player_uuid, player_name)
+            .await
+        else {
+            return;
+        };
+        let mut summary = records::SnapshotSummary {
+            username: swap.player.handle.clone(),
+            dimension: "overworld".into(),
+            position: records::Position { x: 0, y: 0, z: 0 },
+            health: "20".into(),
+            food: 20,
+            xp_level: 0,
+            game_mode: "survival".into(),
+            team: None,
+            scores: None,
+        };
+        let result = self.post_snapshot(&mut summary, Vec::new()).await;
+        self.restore_player_session(swap);
+        match result {
+            Ok(uri) => self.emit(Event::PlayerPosted {
+                request_id,
+                player_uuid: player_uuid.to_owned(),
+                uri,
+            }),
+            Err(error) => self.fail_player(request_id, player_uuid, error.to_string()),
+        }
+    }
+
+    async fn player_fetch_data(&mut self, request_id: u64, player_uuid: &str, player_name: &str) {
+        let Some(swap) = self
+            .begin_player_write(request_id, player_uuid, player_name)
+            .await
+        else {
+            return;
+        };
+        let result = self.fetch_player_data(player_uuid, player_name).await;
+        self.restore_player_session(swap);
+        match result {
+            Ok((version, aspects)) => self.emit(Event::PlayerDataFetched {
+                request_id,
+                player_uuid: player_uuid.to_owned(),
+                player_name: player_name.to_owned(),
+                version,
+                aspects,
+            }),
+            Err(error) => self.fail_player(request_id, player_uuid, error.to_string()),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn player_publish_skin(
+        &mut self,
+        request_id: u64,
+        player_uuid: &str,
+        player_name: &str,
+        png_base64: &str,
+        cape_base64: Option<&str>,
+        model: &str,
+    ) {
+        let decode = |value: &str| base64::engine::general_purpose::STANDARD.decode(value);
+        let skin = match decode(png_base64) {
+            Ok(bytes)
+                if actions::image_mime(&bytes) == Some("image/png")
+                    && bytes.len() <= records::MAX_SKIN_BYTES =>
+            {
+                bytes
+            }
+            Ok(bytes) if bytes.len() > records::MAX_SKIN_BYTES => {
+                self.fail_player(
+                    request_id,
+                    player_uuid,
+                    format!(
+                        "skin is {} bytes; the limit is {}",
+                        bytes.len(),
+                        records::MAX_SKIN_BYTES
+                    ),
+                );
+                return;
+            }
+            _ => {
+                self.fail_player(
+                    request_id,
+                    player_uuid,
+                    "skin must be a standard-base64 PNG",
+                );
+                return;
+            }
+        };
+        let cape = match cape_base64.map(decode).transpose() {
+            Ok(Some(bytes))
+                if actions::image_mime(&bytes) == Some("image/png")
+                    && bytes.len() <= records::MAX_SKIN_BYTES =>
+            {
+                Some(bytes)
+            }
+            Ok(Some(bytes)) if bytes.len() > records::MAX_SKIN_BYTES => {
+                self.fail_player(
+                    request_id,
+                    player_uuid,
+                    format!(
+                        "cape is {} bytes; the limit is {}",
+                        bytes.len(),
+                        records::MAX_SKIN_BYTES
+                    ),
+                );
+                return;
+            }
+            Ok(_) => None,
+            Err(_) => {
+                self.fail_player(request_id, player_uuid, "cape is not valid standard base64");
+                return;
+            }
+        };
+        let skin_path = self
+            .storage_dir
+            .join(format!("companion-{request_id}-{player_uuid}-skin.png"));
+        let cape_path = self
+            .storage_dir
+            .join(format!("companion-{request_id}-{player_uuid}-cape.png"));
+        if let Err(error) = std::fs::write(&skin_path, &skin) {
+            self.fail_player(
+                request_id,
+                player_uuid,
+                format!("could not stage skin: {error}"),
+            );
+            return;
+        }
+        if let Some(cape) = &cape
+            && let Err(error) = std::fs::write(&cape_path, cape)
+        {
+            let _ = std::fs::remove_file(&skin_path);
+            self.fail_player(
+                request_id,
+                player_uuid,
+                format!("could not stage cape: {error}"),
+            );
+            return;
+        }
+        let normalized = records::SkinModel::from_key(model).unwrap_or(records::SkinModel::Default);
+        let skin_path_text = skin_path.to_string_lossy().into_owned();
+        let cape_path_text = cape_path.to_string_lossy().into_owned();
+        let cape_path_arg = cape.as_ref().map(|_| cape_path_text.as_str());
+        let Some(swap) = self
+            .begin_player_write(request_id, player_uuid, player_name)
+            .await
+        else {
+            let _ = std::fs::remove_file(&skin_path);
+            let _ = std::fs::remove_file(&cape_path);
+            return;
+        };
+        let result = self
+            .post_skin(Some(&skin_path_text), cape_path_arg, normalized.key())
+            .await;
+        self.restore_player_session(swap);
+        let _ = std::fs::remove_file(&skin_path);
+        let _ = std::fs::remove_file(&cape_path);
+        match result {
+            Ok(uri) => {
+                self.emit(Event::PlayerPosted {
+                    request_id,
+                    player_uuid: player_uuid.to_owned(),
+                    uri,
+                });
+                self.emit(Event::PlayerSkinImage {
+                    request_id,
+                    player_uuid: player_uuid.to_owned(),
+                    did: self
+                        .player_sessions
+                        .get(player_uuid)
+                        .map(|session| session.did.clone())
+                        .unwrap_or_default(),
+                    png_base64: png_base64.to_owned(),
+                    model: if normalized == records::SkinModel::Slim {
+                        "slim".into()
+                    } else {
+                        "classic".into()
+                    },
+                });
+            }
+            Err(error) => self.fail_player(request_id, player_uuid, error.to_string()),
+        }
+    }
+
+    /// Resume persisted per-player sessions without any credentials. Failures
+    /// are silent: a stale refresh token simply leaves that player logged out.
+    async fn try_resume_player_sessions(&mut self) {
+        let stored = self.stored_player_sessions.sessions.clone();
+        for (uuid, session) in stored {
+            let Some(oauth) = session.oauth.clone() else {
+                continue;
+            };
+            match session::resume_oauth(&self.http, &session, &oauth).await {
+                Ok((agent, dpop, rotated)) => {
+                    self.player_sessions.insert(
+                        uuid.clone(),
+                        PlayerSession {
+                            agent: Some(agent),
+                            did: rotated.did.clone(),
+                            handle: rotated.handle.clone(),
+                            stored: rotated.clone(),
+                            dpop,
+                        },
+                    );
+                    self.stored_player_sessions.sessions.insert(uuid, rotated);
+                }
+                Err(_) => {
+                    self.stored_player_sessions.sessions.remove(&uuid);
+                }
+            }
+        }
+        if let Err(error) = self.save_player_sessions() {
+            self.fail(format!("could not rewrite player sessions: {error}"));
+        }
+    }
+
+    /// Persist all per-player sessions in one owner-only file.
+    fn save_player_sessions(&self) -> crate::error::Result<()> {
+        std::fs::create_dir_all(&self.storage_dir)?;
+        write_private(
+            &self.storage_dir.join(PLAYER_SESSIONS_FILE),
+            serde_json::to_string_pretty(&self.stored_player_sessions)?,
+        )?;
+        Ok(())
     }
 
     /// Poll notifications (M4): on the timer (`explicit == false`) or on
@@ -3246,6 +3968,24 @@ impl Worker {
         self.start_oauth(handle, OAuthTarget::Player);
     }
 
+    /// Start a per-player localhost OAuth login for the Fabric companion.
+    fn start_player_session_oauth(
+        &mut self,
+        request_id: u64,
+        player_uuid: &str,
+        player_name: &str,
+        handle: String,
+    ) {
+        self.start_oauth(
+            handle,
+            OAuthTarget::PlayerSession {
+                request_id,
+                player_uuid: player_uuid.to_owned(),
+                player_name: player_name.to_owned(),
+            },
+        );
+    }
+
     /// Start a localhost OAuth login for the separate server account (M25).
     fn start_server_login_oauth(&mut self, handle: String) {
         self.start_oauth(handle, OAuthTarget::Server);
@@ -3256,12 +3996,22 @@ impl Worker {
     /// the browser is open); its result arrives on the oauth channel tagged
     /// with the target session.
     fn start_oauth(&mut self, handle: String, target: OAuthTarget) {
-        match target {
+        match &target {
             OAuthTarget::Player => self.emit(Event::Session(SessionState::LoggingIn)),
             OAuthTarget::Server => {
                 self.server_handle = Some(handle.clone());
                 self.emit_server_account(SessionState::LoggingIn);
             }
+            OAuthTarget::PlayerSession {
+                request_id,
+                player_uuid,
+                player_name,
+            } => self.emit(Event::PlayerSessionStatus {
+                request_id: *request_id,
+                player_uuid: player_uuid.clone(),
+                player_name: player_name.clone(),
+                state: PlayerSessionState::LoggingIn,
+            }),
         }
         // The client_id comes from the settings file when set (hosted client
         // metadata URL); otherwise the loopback default. The scope is the
@@ -3272,7 +4022,7 @@ impl Worker {
         let config = self.load_config().ok();
         let scope = config
             .as_ref()
-            .map(|config| match target {
+            .map(|config| match &target {
                 OAuthTarget::Server => oauth::scope_for_server_rpg(
                     &config.oauth_scope,
                     config.colibri_bridge_enabled,
@@ -3280,7 +4030,7 @@ impl Worker {
                     config.labeler_enabled,
                     config.rpg_items_enabled,
                 ),
-                OAuthTarget::Player => oauth::scope_for_player(
+                OAuthTarget::Player | OAuthTarget::PlayerSession { .. } => oauth::scope_for_player(
                     &config.oauth_scope,
                     config.colibri_bridge_enabled,
                     &config.colibri_appview_did,
@@ -3297,7 +4047,20 @@ impl Worker {
         let events = self.events.clone();
         let oauth_tx = self.oauth_tx.clone();
         let resolver = self.resolver.clone();
-        let launch_browser = self.launch_browser;
+        // A per-player link must open in the player's browser, not on the
+        // worker host; the companion receives the URL in a scoped event.
+        let authorize_target = match &target {
+            OAuthTarget::PlayerSession {
+                request_id,
+                player_uuid,
+                ..
+            } => Some(oauth::AuthorizeTarget {
+                request_id: *request_id,
+                player_uuid: player_uuid.clone(),
+            }),
+            _ => None,
+        };
+        let launch_browser = self.launch_browser && authorize_target.is_none();
         tokio::spawn(async move {
             let result = oauth::run_login(oauth::LoginFlow {
                 http: &http,
@@ -3308,6 +4071,7 @@ impl Worker {
                 redirect_timeout: oauth::REDIRECT_WAIT,
                 launch_browser,
                 events: &events,
+                authorize_target,
             })
             .await;
             let _ = oauth_tx.send((target, result));
@@ -3319,6 +4083,14 @@ impl Worker {
         match target {
             OAuthTarget::Player => self.finish_player_oauth(login).await,
             OAuthTarget::Server => self.finish_server_oauth(login).await,
+            OAuthTarget::PlayerSession {
+                request_id,
+                player_uuid,
+                player_name,
+            } => {
+                self.finish_player_session_oauth(request_id, &player_uuid, &player_name, login)
+                    .await
+            }
         }
     }
 
@@ -3383,6 +4155,107 @@ impl Worker {
             Err(error) => self.emit(Event::Session(SessionState::Failed {
                 message: error.to_string(),
             })),
+        }
+    }
+
+    /// Apply a finished per-player OAuth login. The account is only bound to
+    /// the UUID when the identity service already links that UUID to the DID
+    /// returned by the authorization server; without this check a player could
+    /// bind someone else's account to their Minecraft identity.
+    async fn finish_player_session_oauth(
+        &mut self,
+        request_id: u64,
+        player_uuid: &str,
+        player_name: &str,
+        login: oauth::OAuthLogin,
+    ) {
+        let oauth::OAuthLogin {
+            tokens,
+            key,
+            pds_url,
+            did,
+            handle,
+            token_endpoint,
+            issuer,
+            client_id,
+            scope,
+        } = login;
+        let linked = match self.load_config() {
+            Ok(config) if !config.server_api_url.trim().is_empty() => {
+                match identity::fetch_link(&self.http, &config.server_api_url, player_uuid).await {
+                    Ok(Some(link)) if link.did == did => Ok(()),
+                    Ok(Some(link)) => Err(format!(
+                        "{player_name} is linked to {}, not the account that just logged in",
+                        link.did
+                    )),
+                    Ok(None) => Err(format!(
+                        "{player_name} has no identity-service link; link the account first"
+                    )),
+                    Err(error) => Err(format!("identity service lookup failed: {error}")),
+                }
+            }
+            _ => Err(
+                "server_api_url is not configured; per-player sessions need the identity service"
+                    .into(),
+            ),
+        };
+        if let Err(message) = linked {
+            self.emit(Event::PlayerSessionFailed {
+                request_id,
+                player_uuid: player_uuid.to_owned(),
+                message: redact_capability_urls(&message),
+            });
+            return;
+        }
+        match session::agent_for_oauth(&pds_url, &did, &handle, &tokens, key.clone()).await {
+            Ok((agent, dpop)) => {
+                let stored = StoredSession {
+                    pds_url,
+                    did: did.clone(),
+                    handle: handle.clone(),
+                    refresh_jwt: tokens.refresh_token.clone().unwrap_or_default(),
+                    oauth: Some(session::StoredOAuth {
+                        dpop_jwk: key.to_jwk_json(),
+                        token_endpoint,
+                        issuer,
+                        client_id,
+                        scope,
+                    }),
+                };
+                self.player_sessions.insert(
+                    player_uuid.to_owned(),
+                    PlayerSession {
+                        agent: Some(agent),
+                        did: did.clone(),
+                        handle: handle.clone(),
+                        stored: stored.clone(),
+                        dpop,
+                    },
+                );
+                self.stored_player_sessions
+                    .sessions
+                    .insert(player_uuid.to_owned(), stored);
+                if let Err(error) = self.save_player_sessions() {
+                    self.emit(Event::PlayerSessionFailed {
+                        request_id,
+                        player_uuid: player_uuid.to_owned(),
+                        message: format!("could not persist the player session: {error}"),
+                    });
+                    return;
+                }
+                self.emit(Event::PlayerSessionReady {
+                    request_id,
+                    player_uuid: player_uuid.to_owned(),
+                    player_name: player_name.to_owned(),
+                    did,
+                    handle,
+                });
+            }
+            Err(error) => self.emit(Event::PlayerSessionFailed {
+                request_id,
+                player_uuid: player_uuid.to_owned(),
+                message: redact_capability_urls(&error.to_string()),
+            }),
         }
     }
 
@@ -4486,6 +5359,22 @@ impl Worker {
         )?;
         Ok(())
     }
+}
+
+/// Replace whitespace-delimited http(s) URLs before an error can reach a HUD
+/// or an event stream. Capability URLs must only travel in the narrowly
+/// scoped `PlayerSessionAuthorize` event.
+fn redact_capability_urls(text: &str) -> String {
+    text.split_whitespace()
+        .map(|word| {
+            if word.starts_with("http://") || word.starts_with("https://") {
+                "[link withheld]"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
