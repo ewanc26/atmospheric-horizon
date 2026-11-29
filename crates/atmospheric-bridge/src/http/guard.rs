@@ -1,5 +1,6 @@
-//! Request guards: the loopback `Host` allowlist on every route, and the
-//! optional bearer token on the command and event routes.
+//! Request guards: the loopback `Host` allowlist and `Origin` rejection on
+//! every route, and the mandatory bearer token on the command, event and
+//! state routes.
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -29,22 +30,31 @@ pub(super) async fn host(State(state): State<AppState>, request: Request, next: 
     next.run(request).await
 }
 
-/// When a token is configured, require `Authorization: Bearer <token>`.
+/// Reject every request carrying an `Origin` header, including `null`. A
+/// native loopback client has no reason to send one; a browser page does, and
+/// this stops both CORS-style calls and DNS rebinding even if `Host` is faked.
+pub(super) async fn origin(request: Request, next: Next) -> Response {
+    if request.headers().contains_key(header::ORIGIN) {
+        return reply::error(StatusCode::FORBIDDEN, "forbidden_origin");
+    }
+    next.run(request).await
+}
+
+/// Every protected route requires `Authorization: Bearer <token>`; there is
+/// no open mode.
 pub(super) async fn bearer(
     State(state): State<AppState>,
     request: Request,
     next: Next,
 ) -> Response {
-    if let Some(expected) = state.token.as_deref() {
-        let presented = presented_token(request.headers());
-        if !presented.is_some_and(|token| constant_time_eq(token.as_bytes(), expected.as_bytes())) {
-            let mut response = reply::error(StatusCode::UNAUTHORIZED, "unauthorized");
-            response.headers_mut().insert(
-                header::WWW_AUTHENTICATE,
-                HeaderValue::from_static("Bearer realm=\"atmospheric-bridge\""),
-            );
-            return response;
-        }
+    let presented = presented_token(request.headers());
+    if !presented.is_some_and(|token| constant_time_eq(token.as_bytes(), state.token.as_bytes())) {
+        let mut response = reply::error(StatusCode::UNAUTHORIZED, "unauthorized");
+        response.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Bearer realm=\"atmospheric-bridge\""),
+        );
+        return response;
     }
     next.run(request).await
 }
@@ -97,6 +107,8 @@ mod tests {
         );
         assert_eq!(presented_token(&headers), Some("abc"));
         headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic abc"));
+        assert_eq!(presented_token(&headers), None);
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer"));
         assert_eq!(presented_token(&headers), None);
     }
 }

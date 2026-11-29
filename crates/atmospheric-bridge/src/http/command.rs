@@ -2,7 +2,9 @@
 //!
 //! The body is exactly one stdio command line: a JSON
 //! [`atmospheric::Command`] in serde's externally tagged form (`"Login"`,
-//! `{"PostText":{"text":"…"}}`). The reply is `202 Accepted` with the event
+//! `{"PostText":{"text":"…"}}`). Commands that replace settings, stop the
+//! worker or read a caller-supplied path are refused with `403
+//! command_denied`. Otherwise the reply is `202 Accepted` with the event
 //! cursor taken just before the command was queued; read `/events?after=`
 //! that cursor to see what it caused.
 
@@ -41,6 +43,9 @@ pub(super) async fn command(
             return reply::error_with(StatusCode::BAD_REQUEST, "bad_command", error.to_string());
         }
     };
+    if !is_allowed(&command) {
+        return reply::error(StatusCode::FORBIDDEN, "command_denied");
+    }
     match state.bridge.send(command) {
         Ok(cursor) => (
             StatusCode::ACCEPTED,
@@ -55,10 +60,55 @@ pub(super) async fn command(
     }
 }
 
+/// Commands a loopback client must never be able to drive. `SaveConfig` can
+/// repoint the PDS and replace stored secrets, `Shutdown` belongs to the
+/// supervisor's signal path, and the path commands read files from the worker
+/// host rather than from the caller.
+fn is_allowed(command: &Command) -> bool {
+    !matches!(
+        command,
+        Command::SaveConfig { .. }
+            | Command::Shutdown
+            | Command::PostImage { .. }
+            | Command::PostSkin { .. }
+            | Command::SetProfileImage { .. }
+    )
+}
+
 fn is_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn denies_commands_that_can_replace_secrets_or_read_paths() {
+        assert!(is_allowed(&Command::Login));
+        assert!(is_allowed(&Command::ServerAccountStatus));
+        assert!(is_allowed(&Command::PostText {
+            text: "hello".into()
+        }));
+        assert!(!is_allowed(&Command::Shutdown));
+        assert!(!is_allowed(&Command::PostImage {
+            path: "/etc/passwd".into(),
+            alt_text: String::new(),
+            text: None,
+            automatic: false,
+        }));
+        assert!(!is_allowed(&Command::PostSkin {
+            skin_path: Some("/tmp/skin.png".into()),
+            cape_path: None,
+            model: "default".into(),
+        }));
+        assert!(!is_allowed(&Command::SetProfileImage {
+            field: "avatar".into(),
+            path: "/tmp/avatar.png".into(),
+        }));
+    }
 }

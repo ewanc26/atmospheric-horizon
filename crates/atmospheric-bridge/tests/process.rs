@@ -154,14 +154,24 @@ fn serves_commands_and_events_over_loopback_tcp_then_exits_on_shutdown() {
         json!({ "ServerAccount": { "state": "LoggedOut", "handle": null, "did": null } })
     );
 
-    let (status, _) = request(
+    // Shutdown is a supervisor signal, not a guest command.
+    let (status, reply) = request(
         address,
         "POST",
         "/command",
         Some(token),
         Some("\"Shutdown\""),
     );
-    assert_eq!(status, 202);
+    assert_eq!(status, 403, "{reply}");
+    assert_eq!(reply["error"], json!("command_denied"));
+
+    let pid = child.lock().unwrap().id();
+    let signal = Command::new("kill")
+        .arg("-TERM")
+        .arg(pid.to_string())
+        .status()
+        .expect("send SIGTERM");
+    assert!(signal.success());
 
     // The process exits cleanly once the worker has stopped.
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -179,8 +189,39 @@ fn serves_commands_and_events_over_loopback_tcp_then_exits_on_shutdown() {
     BufReader::new(stderr)
         .read_to_string(&mut diagnostics)
         .unwrap();
-    assert!(diagnostics.contains("bearer auth on"), "{diagnostics}");
+    assert!(
+        diagnostics.contains("bearer auth required"),
+        "{diagnostics}"
+    );
     assert!(!diagnostics.contains(token), "{diagnostics}");
+}
+
+#[test]
+fn refuses_to_start_without_a_token() {
+    let output = bridge_command("notoken", "127.0.0.1:0", None)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run the bridge binary");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("ATMOSPHERIC_BRIDGE_TOKEN is required"),
+        "{stderr}"
+    );
+
+    let output = bridge_command("emptytoken", "127.0.0.1:0", Some("   "))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run the bridge binary");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("ATMOSPHERIC_BRIDGE_TOKEN is empty"),
+        "{stderr}"
+    );
 }
 
 #[test]

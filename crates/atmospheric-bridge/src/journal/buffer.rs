@@ -33,6 +33,19 @@ impl PartialEq for Entry {
     }
 }
 
+/// The latest state events, for a consumer that starts or reloads after the
+/// worker already emitted them. Only the newest of each kind is kept, so a
+/// late reader never replays old kick, decision or capability-bearing events.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Snapshot {
+    /// The newest sequence number at the time of the read.
+    pub cursor: u64,
+    /// The latest `JoinGateState` event, if one has been emitted.
+    pub join_gate: Option<Box<RawValue>>,
+    /// The latest `Session` event, if one has been emitted.
+    pub session: Option<Box<RawValue>>,
+}
+
 /// The result of one cursor read.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Page {
@@ -59,6 +72,8 @@ struct Ring {
     entries: VecDeque<Entry>,
     capacity: usize,
     latest: u64,
+    join_gate: Option<Box<RawValue>>,
+    session: Option<Box<RawValue>>,
 }
 
 /// The shared event record: written by the bridge's event pump thread, read
@@ -78,6 +93,8 @@ impl Journal {
                 entries: VecDeque::with_capacity(capacity.min(DEFAULT_CAPACITY)),
                 capacity,
                 latest: 0,
+                join_gate: None,
+                session: None,
             }),
             signal: watch::Sender::new(Signal::default()),
         }
@@ -99,6 +116,15 @@ impl Journal {
                 .unwrap_or_else(|poison| poison.into_inner());
             ring.latest += 1;
             let seq = ring.latest;
+            // Serde writes externally tagged events with no whitespace, so a
+            // prefix check is enough to spot the two state events without
+            // parsing every notification or capability URL.
+            let text = event.get();
+            if text.starts_with("{\"JoinGateState\":") {
+                ring.join_gate = Some(event.clone());
+            } else if text.starts_with("{\"Session\":") {
+                ring.session = Some(event.clone());
+            }
             if ring.entries.len() == ring.capacity {
                 ring.entries.pop_front();
             }
@@ -126,6 +152,19 @@ impl Journal {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .latest
+    }
+
+    /// The latest state events, for a consumer that connected late.
+    pub fn snapshot(&self) -> Snapshot {
+        let ring = self
+            .ring
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        Snapshot {
+            cursor: ring.latest,
+            join_gate: ring.join_gate.clone(),
+            session: ring.session.clone(),
+        }
     }
 
     /// Everything newer than `after`, at most `limit` entries (at least one).
@@ -276,6 +315,27 @@ mod tests {
         assert!(page.reset);
         assert_eq!(page.events.len(), 1);
         assert_eq!(page.next, 1);
+    }
+
+    #[test]
+    fn snapshot_keeps_only_the_latest_state_events() {
+        let journal = Journal::new(4);
+        journal.push(&json!({"JoinGateState":{"enabled":true,"list":"old","sweep_seconds":0}}));
+        journal.push(&json!({"Session":"LoggedOut"}));
+        journal.push(&json!({"Failed":{"message":"not state"}}));
+        journal.push(&json!({"JoinGateState":{"enabled":false,"list":"new","sweep_seconds":60}}));
+        journal.push(&json!({"Session":"LoggedOut"}));
+
+        let snapshot = journal.snapshot();
+        assert_eq!(snapshot.cursor, 5);
+        assert_eq!(
+            snapshot.join_gate.as_ref().map(|value| value.get()),
+            Some(r#"{"JoinGateState":{"enabled":false,"list":"new","sweep_seconds":60}}"#)
+        );
+        assert_eq!(
+            snapshot.session.as_ref().map(|value| value.get()),
+            Some(r#"{"Session":"LoggedOut"}"#)
+        );
     }
 
     #[tokio::test]
