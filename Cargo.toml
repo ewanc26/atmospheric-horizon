@@ -15,4 +15,7 @@ path = "mixins/atmospheric/runtime.rs"
 
 [workspace]
 members = ["crates/atmospheric", "crates/atmospheric-server", "crates/atmospheric-bridge"]
+# The Pumpkin plugin is an independent WASM crate with its own lockfile: the
+# host workspace must never resolve wasm-only plugin dependencies.
+exclude = ["crates/atmospheric-pumpkin"]
 resolver = "2"

@@ -1,0 +1,187 @@
+//! `/atp` — a small command tree over the worker protocol.
+//!
+//! Handlers describe the requested work and return. The scheduler performs
+//! the bridge request and sends the formatted answer back to the player who
+//! asked, so no command handler ever waits on ATProto or Pocket HTTP.
+
+use pumpkin_plugin_api::command::{
+    Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs, StringType,
+};
+use pumpkin_plugin_api::commands::CommandHandler;
+use pumpkin_plugin_api::permission::{
+    Permission, PermissionChild, PermissionDefault, PermissionLevel,
+};
+use pumpkin_plugin_api::text::TextComponent;
+use pumpkin_plugin_api::uuid;
+use pumpkin_plugin_api::{Context, Server};
+
+use super::metadata;
+use super::runtime::{self, Work, tell};
+use super::work::Request;
+
+#[derive(Debug, Clone, Copy)]
+enum Action {
+    Status,
+    Login,
+    Logout,
+    Refresh,
+    Profile,
+    Post,
+    Chat,
+    Notifications,
+    Link,
+    ColibriStatus,
+    ColibriStart,
+    ColibriReconnect,
+    ColibriStop,
+}
+
+struct Atp {
+    action: Action,
+}
+
+impl Atp {
+    fn new(action: Action) -> Self {
+        Self { action }
+    }
+}
+
+/// Register the permission nodes and the command tree.
+pub fn register(context: &Context) {
+    for permission in [
+        Permission {
+            node: metadata::NODE_COMMAND.into(),
+            description: "Use /atp and its public reads".into(),
+            default: PermissionDefault::Allow,
+            children: Vec::<PermissionChild>::new(),
+        },
+        Permission {
+            node: metadata::NODE_POST.into(),
+            description: "Write as the atmospheric worker account".into(),
+            default: PermissionDefault::Op(PermissionLevel::Four),
+            children: Vec::new(),
+        },
+        Permission {
+            node: metadata::NODE_NOTIFICATIONS.into(),
+            description: "Read the worker account's notifications".into(),
+            default: PermissionDefault::Op(PermissionLevel::Four),
+            children: Vec::new(),
+        },
+        Permission {
+            node: metadata::NODE_DIGEST.into(),
+            description: "Receive the notification digest".into(),
+            default: PermissionDefault::Op(PermissionLevel::Four),
+            children: Vec::new(),
+        },
+    ] {
+        let _ = context.register_permission(&permission);
+    }
+
+    let command = Command::new(
+        &["atp".to_string(), "atmospheric".to_string()],
+        "AT Protocol bridge (server-side)",
+    )
+    .then(CommandNode::literal("status").execute(Atp::new(Action::Status)))
+    .then(CommandNode::literal("login").execute(Atp::new(Action::Login)))
+    .then(CommandNode::literal("logout").execute(Atp::new(Action::Logout)))
+    .then(CommandNode::literal("refresh").execute(Atp::new(Action::Refresh)))
+    .then(
+        CommandNode::literal("profile").then(
+            CommandNode::argument("subject", &ArgumentType::String(StringType::Greedy))
+                .execute(Atp::new(Action::Profile)),
+        ),
+    )
+    .then(
+        CommandNode::literal("post").then(
+            CommandNode::argument("text", &ArgumentType::String(StringType::Greedy))
+                .execute(Atp::new(Action::Post)),
+        ),
+    )
+    .then(
+        CommandNode::literal("chat").then(
+            CommandNode::argument("text", &ArgumentType::String(StringType::Greedy))
+                .execute(Atp::new(Action::Chat)),
+        ),
+    )
+    .then(CommandNode::literal("notifications").execute(Atp::new(Action::Notifications)))
+    .then(CommandNode::literal("link").execute(Atp::new(Action::Link)))
+    .then(
+        CommandNode::literal("colibri")
+            .then(CommandNode::literal("status").execute(Atp::new(Action::ColibriStatus)))
+            .then(CommandNode::literal("start").execute(Atp::new(Action::ColibriStart)))
+            .then(CommandNode::literal("reconnect").execute(Atp::new(Action::ColibriReconnect)))
+            .then(CommandNode::literal("stop").execute(Atp::new(Action::ColibriStop))),
+    );
+    context.register_command(command, metadata::NODE_COMMAND);
+}
+
+impl CommandHandler for Atp {
+    fn handle(
+        &self,
+        sender: CommandSender,
+        server: Server,
+        args: ConsumedArgs,
+    ) -> Result<i32, CommandError> {
+        run(self.action, &sender, &server, &args).map_err(|message| {
+            CommandError::CommandFailed(TextComponent::text(message.as_str()))
+        })?;
+        Ok(0)
+    }
+}
+
+fn run(
+    action: Action,
+    sender: &CommandSender,
+    server: &Server,
+    args: &ConsumedArgs,
+) -> Result<(), String> {
+    let request = build_request(action, sender, args)?;
+    let allowed = match request.permission() {
+        Some(node) => sender.has_permission(server, node),
+        None => true,
+    };
+    if !allowed {
+        return Err("That command is limited to server operators.".into());
+    }
+    let target = sender.as_player().map(|player| player.get_name());
+    runtime::runtime().queue(Work { request, target });
+    tell(sender, "Queued; the result will appear here shortly.");
+    Ok(())
+}
+
+fn build_request(
+    action: Action,
+    sender: &CommandSender,
+    args: &ConsumedArgs,
+) -> Result<Request, String> {
+    Ok(match action {
+        Action::Status => Request::Status,
+        Action::Login => Request::Login,
+        Action::Logout => Request::Logout,
+        Action::Refresh => Request::Refresh,
+        Action::Profile => Request::Profile(arg_text(args, "subject")?),
+        Action::Post => Request::Post(arg_text(args, "text")?),
+        Action::Chat => Request::Chat(arg_text(args, "text")?),
+        Action::Notifications => Request::Notifications,
+        Action::Link => {
+            let Some(player) = sender.as_player() else {
+                return Err("Run /atp link in chat, not from the console.".into());
+            };
+            Request::Link {
+                player_uuid: uuid::to_string(player.get_id()),
+                player_name: player.get_name(),
+            }
+        }
+        Action::ColibriStatus => Request::ColibriStatus,
+        Action::ColibriStart => Request::ColibriStart,
+        Action::ColibriReconnect => Request::ColibriReconnect,
+        Action::ColibriStop => Request::ColibriStop,
+    })
+}
+
+fn arg_text(args: &ConsumedArgs, key: &str) -> Result<String, String> {
+    match args.get_value(key) {
+        Arg::Msg(value) | Arg::Simple(value) => Ok(value.clone()),
+        other => Err(format!("Missing or invalid argument {key}: {other:?}")),
+    }
+}

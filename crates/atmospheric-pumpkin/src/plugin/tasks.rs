@@ -1,0 +1,271 @@
+//! Scheduler-driven bridge work.
+//!
+//! Plugins for interface 0.1 run in a sequential WASM store. Every socket
+//! operation here is capped at 20 ms, commands are sent one at a time, and no
+//! game callback waits on the worker. That is what keeps a slow, hung or dead
+//! bridge from delaying a tick.
+
+use pumpkin_plugin_api::logging::{LogLevel, log};
+use pumpkin_plugin_api::scheduler::SchedulerExt;
+use pumpkin_plugin_api::{Context, Server};
+use serde_json::Value;
+
+use crate::bridge::{event_kind, field, field_bool, field_str};
+
+use super::runtime::{self, Work};
+use super::work::Request;
+
+/// Poll twice a second. The bridge does not long-poll; `wait_ms` is always 0.
+const POLL_TICKS: u64 = 10;
+
+/// Schedule state replay and the recurring poll.
+pub fn schedule(context: &Context) {
+    context.schedule_delayed_task(1, |_| seed());
+    context.schedule_repeating_task(POLL_TICKS, POLL_TICKS, tick);
+}
+
+/// Replay the worker's latest state after load or hot reload. A failed seed
+/// leaves the gate in its fail-closed startup state.
+fn seed() {
+    let rt = runtime::runtime();
+    let Ok(join_gate) = rt.bridge().and_then(|bridge| bridge.seed()) else {
+        return;
+    };
+    if let Some(state) = join_gate {
+        apply_join_gate(&state);
+    }
+    rt.sync_instance();
+}
+
+fn tick(server: Server) {
+    let rt = runtime::runtime();
+    let Ok(bridge) = rt.bridge() else {
+        return;
+    };
+    if rt.sync_instance() {
+        log(
+            LogLevel::Info,
+            "atmospheric worker restarted; cached decisions were cleared",
+        );
+    }
+
+    if rt.refresh_due() {
+        rt.queue(Work::fire_and_forget(Request::Refresh));
+        rt.mark_refresh();
+    }
+
+    if let Some(work) = rt.expire_active(rt.response_timeout()) {
+        if let Some(target) = work.target.as_deref() {
+            runtime::tell_player(&server, target, "Atmospheric did not answer in time.");
+        }
+        if let Request::JoinGateCheck { request_id, .. } = work.request {
+            rt.take_gate_uuid(request_id);
+        }
+    }
+
+    let next = if rt.active().is_none() {
+        rt.take_work()
+    } else {
+        None
+    };
+    if let Some(work) = next {
+        match bridge.send_short(&work.request.command()) {
+            Ok(()) => {
+                if rt.sync_instance() {
+                    log(
+                        LogLevel::Info,
+                        "atmospheric worker restarted; cached decisions were cleared",
+                    );
+                }
+                if work.request.expects().is_some() {
+                    rt.begin(work);
+                } else if let Some(target) = work.target.as_deref() {
+                    runtime::tell_player(&server, target, work.request.format(&Value::Null));
+                }
+            }
+            Err(_) => {
+                if let Some(target) = work.target.as_deref() {
+                    runtime::tell_player(&server, target, "The atmospheric bridge is unavailable.");
+                }
+                if let Request::JoinGateCheck { request_id, .. } = work.request {
+                    rt.take_gate_uuid(request_id);
+                }
+            }
+        }
+    }
+
+    match bridge.poll() {
+        Ok(events) => {
+            for event in events {
+                if !apply_active(&event, &server) {
+                    apply_event(&event, &server);
+                }
+            }
+        }
+        Err(_) => log(LogLevel::Debug, "atmospheric bridge poll failed"),
+    }
+
+    if rt.digest_due() {
+        rt.mark_digest();
+        if let Some(text) = rt.take_digest() {
+            runtime::tell_operators(&server, text);
+        }
+    }
+}
+
+/// Route an event to the one command waiting for it. `Failed` is accepted as
+/// the answer to any active request; its text is shown only to the requester.
+fn apply_active(event: &Value, server: &Server) -> bool {
+    let rt = runtime::runtime();
+    let Some((work, _)) = rt.active() else {
+        return false;
+    };
+    let failed = event_kind(event) == Some("Failed");
+    if !failed && !work.request.matches(event) {
+        return false;
+    }
+
+    rt.finish();
+    match work.request {
+        Request::JoinGateCheck { request_id, .. } => {
+            if !failed {
+                apply_gate_decision(event, request_id);
+            } else {
+                // No verdict: let the next login retry after recovery.
+                rt.take_gate_uuid(request_id);
+            }
+        }
+        Request::Refresh => {
+            if !failed {
+                apply_notifications(event);
+            }
+        }
+        other => {
+            if let Some(target) = work.target.as_deref() {
+                if failed {
+                    runtime::tell_player(
+                        server,
+                        target,
+                        format!(
+                            "Atmospheric worker error: {}",
+                            field_str(event, "Failed", "message").unwrap_or("unknown failure")
+                        ),
+                    );
+                } else {
+                    runtime::tell_player(server, target, other.format(event));
+                }
+            }
+        }
+    }
+    true
+}
+
+fn apply_event(event: &Value, _server: &Server) {
+    match event_kind(event) {
+        Some("JoinGateState") => apply_join_gate(event),
+        Some("Notifications") => apply_notifications(event),
+        // Never log a Failed message: it may carry a capability URL. The
+        // requester, if any, saw it through `apply_active` already.
+        Some("Failed") => log(LogLevel::Warn, "the atmospheric worker reported an error"),
+        // A decision without a live request is stale (usually from an earlier
+        // worker instance). It can contain a link URL, so it is dropped here.
+        Some("JoinGateDecision")
+        | Some("BrowserLink")
+        | Some("SkinUploadLink")
+        | Some("OAuthAuthorize")
+        | Some("PollReceipt")
+        | Some("ColibriRemoteProfileMissing")
+        | Some("ColibriProfileMissing") => {}
+        Some(_) => {}
+        None => {}
+    }
+}
+
+fn apply_join_gate(event: &Value) {
+    let enabled = field_bool(event, "JoinGateState", "enabled").unwrap_or(false);
+    runtime::runtime().set_gate_enabled(runtime::runtime().gate_required() && enabled);
+}
+
+fn apply_gate_decision(event: &Value, request_id: u64) {
+    let rt = runtime::runtime();
+    let Some(uuid) = rt.take_gate_uuid(request_id) else {
+        return;
+    };
+    let allowed = field_bool(event, "JoinGateDecision", "allowed").unwrap_or(false);
+    let message = field_str(event, "JoinGateDecision", "message").unwrap_or_default();
+    // The worker may include a fresh one-time link in a denial. A kick reason
+    // is logged by the proxy, so never put a capability URL in it. `atp link`
+    // remains the only path that carries the URL, and only to its requester.
+    rt.cache_gate(&uuid, allowed, redact_urls(message));
+}
+
+/// Replace whitespace-delimited URLs before text can reach a kick, log or
+/// action bar. This is intentionally broad: every event variant carrying a
+/// one-time capability is covered, not just `BrowserLink`.
+fn redact_urls(text: &str) -> String {
+    text.split_whitespace()
+        .map(|word| {
+            if word.starts_with("http://") || word.starts_with("https://") {
+                "[link withheld]"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn apply_notifications(event: &Value) {
+    let Some(items) = field(event, "Notifications", "items").and_then(Value::as_array) else {
+        return;
+    };
+    let lines: Vec<String> = items
+        .iter()
+        .take(8)
+        .map(|item| {
+            let reason = item
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("notice");
+            let author = item
+                .get("author_handle")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let snippet = item
+                .get("text_snippet")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .replace('\n', " ");
+            let short: String = snippet.chars().take(60).collect();
+            format!("{reason} @{author}: {short}")
+        })
+        .collect();
+    if lines.is_empty() {
+        runtime::runtime().set_digest("No new notifications".into());
+    } else {
+        runtime::runtime().set_digest(lines.join(" | "));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_urls;
+
+    #[test]
+    fn gate_reasons_never_contain_capability_urls() {
+        let message = "This server requires a linked account. Open http://127.0.0.1:38080/link/one-time-secret within 10 minutes to link, then reconnect.";
+        let redacted = redact_urls(message);
+        assert!(!redacted.contains("http://"));
+        assert!(!redacted.contains("one-time-secret"));
+        assert!(redacted.contains("[link withheld]"));
+        assert!(redacted.contains("requires a linked account"));
+    }
+
+    #[test]
+    fn plain_gate_reasons_are_unchanged() {
+        assert_eq!(
+            redact_urls("You are not on this server's Bluesky whitelist."),
+            "You are not on this server's Bluesky whitelist."
+        );
+    }
+}
