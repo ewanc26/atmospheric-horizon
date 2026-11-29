@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use atmospheric::session::SessionState;
 use atmospheric::worker::WorkerOptions;
-use atmospheric::{Command, Event};
+use atmospheric::{Command, Event, PlayerSessionState};
 use atmospheric_bridge::{BODY_LIMIT, Bridge, Settings, allowed_hosts, router};
 use axum::Router;
 use axum::body::Body;
@@ -20,6 +20,7 @@ use tower::ServiceExt;
 
 const HOST: &str = "127.0.0.1:8788";
 const TOKEN: &str = "test-token";
+const PLAYER_UUID: &str = "00000000-0000-4000-8000-000000000001";
 
 fn temp_dir(tag: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -79,6 +80,23 @@ impl Harness {
                 .unwrap(),
         )
         .await
+    }
+
+    /// The unparsed `/events` body, so a test can pin serde's exact field
+    /// order and external tag, not just the parsed JSON.
+    async fn get_raw(&self, uri: &str) -> String {
+        let response = self
+            .app
+            .clone()
+            .oneshot(
+                with_token(Request::get(uri).header(header::HOST, HOST), Some(TOKEN))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(bytes.to_vec()).unwrap()
     }
 
     /// Long-poll `/events` from `after` until an event matches `pred`;
@@ -198,6 +216,114 @@ async fn a_command_is_acknowledged_and_its_event_follows_the_cursor() {
     let raw = response.into_body().collect().await.unwrap().to_bytes();
     let raw = String::from_utf8(raw.to_vec()).unwrap();
     assert!(raw.contains(&format!(r#""event":{line}"#)), "{raw}");
+    harness.shutdown();
+}
+
+#[tokio::test]
+async fn per_player_commands_and_events_use_the_stdio_wire_shape() {
+    let harness = Harness::start("player-session");
+    harness
+        .wait_event(0, |e| e.get("JoinGateState").is_some())
+        .await;
+    let cursor = harness.get("/state").await.1["cursor"].as_u64().unwrap();
+
+    // A client companion writes the command line exactly as the stdio worker
+    // reads it: externally tagged, with fields in declaration order.
+    let command = Command::PlayerSessionStatus {
+        request_id: 7,
+        player_uuid: PLAYER_UUID.to_owned(),
+        player_name: "Alex".to_owned(),
+    };
+    let body = serde_json::to_string(&command).unwrap();
+    assert_eq!(
+        body,
+        r#"{"PlayerSessionStatus":{"request_id":7,"player_uuid":"00000000-0000-4000-8000-000000000001","player_name":"Alex"}}"#
+    );
+    let (status, ack) = harness.post_command(&body).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{ack}");
+    let ack_cursor = ack["cursor"].as_u64().unwrap();
+    assert!(ack_cursor >= cursor);
+
+    let (event, seq) = harness
+        .wait_event(ack_cursor, |e| {
+            e.get("PlayerSessionStatus")
+                .is_some_and(|body| body["request_id"] == json!(7))
+        })
+        .await;
+    assert!(seq > ack_cursor);
+    let reply = &event["PlayerSessionStatus"];
+    assert_eq!(reply["request_id"], json!(7));
+    assert_eq!(reply["player_uuid"], json!(PLAYER_UUID));
+    assert_eq!(reply["player_name"], json!("Alex"));
+    let state: PlayerSessionState = serde_json::from_value(reply["state"].clone()).unwrap();
+    // No identity service is configured in this harness: the worker answers
+    // with a local failure, never a capability URL.
+    assert!(
+        matches!(state, PlayerSessionState::Failed { .. }),
+        "{state:?}"
+    );
+    let line = serde_json::to_string(&Event::PlayerSessionStatus {
+        request_id: 7,
+        player_uuid: PLAYER_UUID.to_owned(),
+        player_name: "Alex".to_owned(),
+        state,
+    })
+    .unwrap();
+    assert!(line.starts_with(r#"{"PlayerSessionStatus":{"#), "{line}");
+    let raw = harness
+        .get_raw(&format!("/events?after={}&limit=1024", seq - 1))
+        .await;
+    assert!(raw.contains(&format!(r#""event":{line}"#)), "{raw}");
+    harness.shutdown();
+}
+
+#[tokio::test]
+async fn capability_url_is_forwarded_to_events_but_never_replayed_by_state() {
+    let harness = Harness::start("capability");
+    harness
+        .wait_event(0, |e| e.get("JoinGateState").is_some())
+        .await;
+    let cursor = harness.get("/state").await.1["cursor"].as_u64().unwrap();
+    let url = "https://auth.example/authorize?secret=one-time-capability";
+
+    // PlayerSessionAuthorize is the one new event whose payload is a
+    // capability URL. The bridge does not log or replay it; it only carries
+    // it on the command/event channel for the requesting plugin to target.
+    let authorize = Event::PlayerSessionAuthorize {
+        request_id: 9,
+        player_uuid: PLAYER_UUID.to_owned(),
+        handle: "alex.test".to_owned(),
+        url: url.to_owned(),
+    };
+    let wire = serde_json::to_string(&authorize).unwrap();
+    assert_eq!(
+        wire,
+        r#"{"PlayerSessionAuthorize":{"request_id":9,"player_uuid":"00000000-0000-4000-8000-000000000001","handle":"alex.test","url":"https://auth.example/authorize?secret=one-time-capability"}}"#
+    );
+    let pushed = harness.bridge.journal().push(&authorize);
+    assert!(pushed > cursor);
+
+    let (event, seq) = harness
+        .wait_event(cursor, |e| e.get("PlayerSessionAuthorize").is_some())
+        .await;
+    assert!(seq >= pushed);
+    assert_eq!(event, serde_json::to_value(&authorize).unwrap());
+    let raw = harness
+        .get_raw(&format!("/events?after={}&limit=1024", pushed - 1))
+        .await;
+    assert!(raw.contains(&format!(r#""event":{wire}"#)), "{raw}");
+    assert!(raw.contains(url), "{raw}");
+
+    let (status, snapshot) = harness.get("/state").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(snapshot["cursor"].as_u64().unwrap() >= pushed);
+    assert!(snapshot.get("PlayerSessionAuthorize").is_none());
+    let mut keys: Vec<&String> = snapshot.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["cursor", "instance", "join_gate", "session"]);
+    let snapshot_text = serde_json::to_string(&snapshot).unwrap();
+    assert!(!snapshot_text.contains(url), "{snapshot}");
+    assert!(!snapshot_text.contains("auth.example"), "{snapshot}");
     harness.shutdown();
 }
 

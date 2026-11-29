@@ -111,4 +111,74 @@ mod tests {
             path: "/tmp/avatar.png".into(),
         }));
     }
+
+    /// The per-player companion commands carry no caller-supplied file path:
+    /// image and skin bytes arrive inline, so the path denylist must not
+    /// swallow them. They use the same externally tagged wire as every other
+    /// command (a serde-free game client writes this shape by hand).
+    #[test]
+    fn per_player_commands_are_allowed_and_keep_the_external_tag() {
+        let uuid = "00000000-0000-4000-8000-000000000001";
+        let commands = [
+            Command::PlayerSessionStart {
+                request_id: 1,
+                player_uuid: uuid.into(),
+                player_name: "Alex".into(),
+                handle: "alex.test".into(),
+            },
+            Command::PlayerSessionStatus {
+                request_id: 2,
+                player_uuid: uuid.into(),
+                player_name: "Alex".into(),
+            },
+            Command::PlayerSessionLogout {
+                request_id: 3,
+                player_uuid: uuid.into(),
+            },
+            Command::PlayerPostText {
+                request_id: 4,
+                player_uuid: uuid.into(),
+                player_name: "Alex".into(),
+                text: "hello".into(),
+            },
+            Command::PlayerPostImage {
+                request_id: 5,
+                player_uuid: uuid.into(),
+                player_name: "Alex".into(),
+                png_base64: "AA==".into(),
+                alt_text: "screenshot".into(),
+                text: None,
+                automatic: false,
+            },
+            Command::PlayerPostSnapshot {
+                request_id: 6,
+                player_uuid: uuid.into(),
+                player_name: "Alex".into(),
+            },
+            Command::PlayerFetchPlayerData {
+                request_id: 7,
+                player_uuid: uuid.into(),
+                player_name: "Alex".into(),
+            },
+            Command::PlayerPublishSkin {
+                request_id: 8,
+                player_uuid: uuid.into(),
+                player_name: "Alex".into(),
+                png_base64: "AA==".into(),
+                cape_base64: None,
+                model: "default".into(),
+            },
+        ];
+        for command in &commands {
+            assert!(is_allowed(command), "{command:?}");
+            let line = serde_json::to_string(&command).unwrap();
+            assert!(!line.contains('\n'));
+            let back: Command = serde_json::from_str(&line).unwrap();
+            assert_eq!(format!("{back:?}"), format!("{command:?}"));
+        }
+        assert_eq!(
+            serde_json::to_string(&commands[1]).unwrap(),
+            r#"{"PlayerSessionStatus":{"request_id":2,"player_uuid":"00000000-0000-4000-8000-000000000001","player_name":"Alex"}}"#
+        );
+    }
 }
