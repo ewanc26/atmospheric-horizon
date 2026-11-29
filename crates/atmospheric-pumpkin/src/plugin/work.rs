@@ -40,6 +40,56 @@ pub enum Request {
         player_uuid: String,
         player_name: String,
     },
+    // --- Fabric companion commands. Each one is bound to the requesting
+    // player's canonical UUID; the worker re-checks the identity link before
+    // any write and never sends a capability URL back on the shared stream.
+    PlayerSessionStart {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+        handle: String,
+    },
+    PlayerSessionStatus {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+    },
+    PlayerSessionLogout {
+        request_id: u64,
+        player_uuid: String,
+    },
+    PlayerPostText {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+        text: String,
+    },
+    PlayerPostImage {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+        png_base64: String,
+        alt_text: String,
+        text: Option<String>,
+        automatic: bool,
+    },
+    PlayerPostSnapshot {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+    },
+    PlayerFetchPlayerData {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+    },
+    PlayerPublishSkin {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+        png_base64: String,
+        model: String,
+    },
 }
 
 impl Request {
@@ -86,6 +136,117 @@ impl Request {
                 }
             })
             .to_string(),
+            Self::PlayerSessionStart {
+                request_id,
+                player_uuid,
+                player_name,
+                handle,
+            } => serde_json::json!({
+                "PlayerSessionStart": {
+                    "request_id": request_id,
+                    "player_uuid": player_uuid,
+                    "player_name": player_name,
+                    "handle": handle,
+                }
+            })
+            .to_string(),
+            Self::PlayerSessionStatus {
+                request_id,
+                player_uuid,
+                player_name,
+            } => serde_json::json!({
+                "PlayerSessionStatus": {
+                    "request_id": request_id,
+                    "player_uuid": player_uuid,
+                    "player_name": player_name,
+                }
+            })
+            .to_string(),
+            Self::PlayerSessionLogout {
+                request_id,
+                player_uuid,
+            } => serde_json::json!({
+                "PlayerSessionLogout": {
+                    "request_id": request_id,
+                    "player_uuid": player_uuid,
+                }
+            })
+            .to_string(),
+            Self::PlayerPostText {
+                request_id,
+                player_uuid,
+                player_name,
+                text,
+            } => serde_json::json!({
+                "PlayerPostText": {
+                    "request_id": request_id,
+                    "player_uuid": player_uuid,
+                    "player_name": player_name,
+                    "text": text,
+                }
+            })
+            .to_string(),
+            Self::PlayerPostImage {
+                request_id,
+                player_uuid,
+                player_name,
+                png_base64,
+                alt_text,
+                text,
+                automatic,
+            } => serde_json::json!({
+                "PlayerPostImage": {
+                    "request_id": request_id,
+                    "player_uuid": player_uuid,
+                    "player_name": player_name,
+                    "png_base64": png_base64,
+                    "alt_text": alt_text,
+                    "text": text,
+                    "automatic": automatic,
+                }
+            })
+            .to_string(),
+            Self::PlayerPostSnapshot {
+                request_id,
+                player_uuid,
+                player_name,
+            } => serde_json::json!({
+                "PlayerPostSnapshot": {
+                    "request_id": request_id,
+                    "player_uuid": player_uuid,
+                    "player_name": player_name,
+                }
+            })
+            .to_string(),
+            Self::PlayerFetchPlayerData {
+                request_id,
+                player_uuid,
+                player_name,
+            } => serde_json::json!({
+                "PlayerFetchPlayerData": {
+                    "request_id": request_id,
+                    "player_uuid": player_uuid,
+                    "player_name": player_name,
+                }
+            })
+            .to_string(),
+            Self::PlayerPublishSkin {
+                request_id,
+                player_uuid,
+                player_name,
+                png_base64,
+                model,
+            } => serde_json::json!({
+                "PlayerPublishSkin": {
+                    "request_id": request_id,
+                    "player_uuid": player_uuid,
+                    "player_name": player_name,
+                    "png_base64": png_base64,
+                    "cape_base64": Option::<String>::None,
+                    "model": model,
+                }
+            })
+            .to_string(),
         }
     }
 
@@ -105,26 +266,215 @@ impl Request {
             | Self::ColibriReconnect
             | Self::ColibriStop => Some("Colibri"),
             Self::JoinGateCheck { .. } => Some("JoinGateDecision"),
+            Self::PlayerSessionStart { .. } => Some("PlayerSessionReady"),
+            Self::PlayerSessionStatus { .. } => Some("PlayerSessionStatus"),
+            Self::PlayerSessionLogout { .. } => Some("PlayerStatus"),
+            Self::PlayerPostText { .. }
+            | Self::PlayerPostImage { .. }
+            | Self::PlayerPostSnapshot { .. }
+            | Self::PlayerPublishSkin { .. } => Some("PlayerPosted"),
+            Self::PlayerFetchPlayerData { .. } => Some("PlayerDataFetched"),
         }
     }
 
     /// Whether this particular event answers this request. Correlation is by
     /// event kind plus the one field the worker echoes back, where it has one.
     pub fn matches(&self, event: &Value) -> bool {
-        let Some(kind) = self.expects() else {
+        let Some(expected) = self.expects() else {
             return false;
         };
-        if event_kind(event) != Some(kind) {
+        let Some(actual) = event_kind(event) else {
+            return false;
+        };
+        // A per-player failure can answer any companion request, but only
+        // when both the request id and the player UUID agree.
+        let failure = actual == "PlayerSessionFailed" && self.is_companion();
+        if actual != expected && !failure {
             return false;
         }
         match self {
             Self::Link { player_uuid, .. } => {
-                field_str(event, kind, "player_uuid") == Some(player_uuid.as_str())
+                field_str(event, expected, "player_uuid") == Some(player_uuid.as_str())
             }
             Self::JoinGateCheck { request_id, .. } => {
-                field_u64(event, kind, "request_id") == Some(*request_id)
+                field_u64(event, expected, "request_id") == Some(*request_id)
+            }
+            Self::PlayerSessionStart {
+                request_id,
+                player_uuid,
+                ..
+            }
+            | Self::PlayerSessionStatus {
+                request_id,
+                player_uuid,
+                ..
+            }
+            | Self::PlayerPostText {
+                request_id,
+                player_uuid,
+                ..
+            }
+            | Self::PlayerPostImage {
+                request_id,
+                player_uuid,
+                ..
+            }
+            | Self::PlayerPostSnapshot {
+                request_id,
+                player_uuid,
+                ..
+            }
+            | Self::PlayerFetchPlayerData {
+                request_id,
+                player_uuid,
+                ..
+            }
+            | Self::PlayerPublishSkin {
+                request_id,
+                player_uuid,
+                ..
+            } => {
+                field_u64(event, actual, "request_id") == Some(*request_id)
+                    && field_str(event, actual, "player_uuid") == Some(player_uuid.as_str())
+            }
+            Self::PlayerSessionLogout {
+                request_id,
+                player_uuid,
+            } => {
+                field_u64(event, actual, "request_id") == Some(*request_id)
+                    && field_str(event, actual, "player_uuid") == Some(player_uuid.as_str())
             }
             _ => true,
+        }
+    }
+
+    /// True for commands that came from the Fabric companion. Their replies
+    /// go back over the custom-payload channel, never to chat or action bar.
+    pub fn is_companion(&self) -> bool {
+        matches!(
+            self,
+            Self::PlayerSessionStart { .. }
+                | Self::PlayerSessionStatus { .. }
+                | Self::PlayerSessionLogout { .. }
+                | Self::PlayerPostText { .. }
+                | Self::PlayerPostImage { .. }
+                | Self::PlayerPostSnapshot { .. }
+                | Self::PlayerFetchPlayerData { .. }
+                | Self::PlayerPublishSkin { .. }
+        )
+    }
+
+    /// The player UUID that must receive a companion reply.
+    pub fn companion_uuid(&self) -> Option<&str> {
+        match self {
+            Self::PlayerSessionStart { player_uuid, .. }
+            | Self::PlayerSessionStatus { player_uuid, .. }
+            | Self::PlayerSessionLogout { player_uuid, .. }
+            | Self::PlayerPostText { player_uuid, .. }
+            | Self::PlayerPostImage { player_uuid, .. }
+            | Self::PlayerPostSnapshot { player_uuid, .. }
+            | Self::PlayerFetchPlayerData { player_uuid, .. }
+            | Self::PlayerPublishSkin { player_uuid, .. } => Some(player_uuid),
+            _ => None,
+        }
+    }
+
+    pub fn request_id(&self) -> Option<u64> {
+        match self {
+            Self::JoinGateCheck { request_id, .. }
+            | Self::PlayerSessionStart { request_id, .. }
+            | Self::PlayerSessionStatus { request_id, .. }
+            | Self::PlayerSessionLogout { request_id, .. }
+            | Self::PlayerPostText { request_id, .. }
+            | Self::PlayerPostImage { request_id, .. }
+            | Self::PlayerPostSnapshot { request_id, .. }
+            | Self::PlayerFetchPlayerData { request_id, .. }
+            | Self::PlayerPublishSkin { request_id, .. } => Some(*request_id),
+            _ => None,
+        }
+    }
+
+    /// Parse one compact JSON command from a player's companion. The plugin
+    /// never trusts a client-supplied DID; every command carries only the
+    /// canonical UUID and name, which the worker validates against the
+    /// identity service.
+    pub fn from_companion_json(
+        value: &Value,
+        player_uuid: &str,
+        player_name: &str,
+    ) -> Result<Self, String> {
+        let number = |key: &str| -> Result<u64, String> {
+            value
+                .get(key)
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("missing numeric {key}"))
+        };
+        let text = |key: &str| -> Result<String, String> {
+            value
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("missing text {key}"))
+        };
+        if value.get("v").and_then(Value::as_u64) != Some(1) {
+            return Err("unsupported companion message version".into());
+        }
+        let id = number("id")?;
+        let uuid = player_uuid.to_owned();
+        let name = player_name.to_owned();
+        match value.get("type").and_then(Value::as_str) {
+            Some("session.start") => Ok(Self::PlayerSessionStart {
+                request_id: id,
+                player_uuid: uuid,
+                player_name: name,
+                handle: text("handle")?,
+            }),
+            Some("session.status") => Ok(Self::PlayerSessionStatus {
+                request_id: id,
+                player_uuid: uuid,
+                player_name: name,
+            }),
+            Some("session.logout") => Ok(Self::PlayerSessionLogout {
+                request_id: id,
+                player_uuid: uuid,
+            }),
+            Some("post.text") => Ok(Self::PlayerPostText {
+                request_id: id,
+                player_uuid: uuid,
+                player_name: name,
+                text: text("text")?,
+            }),
+            Some("post.screenshot") => Ok(Self::PlayerPostImage {
+                request_id: id,
+                player_uuid: uuid,
+                player_name: name,
+                png_base64: text("png_base64")?,
+                alt_text: text("alt_text")?,
+                text: value.get("text").and_then(Value::as_str).map(str::to_owned),
+                automatic: value
+                    .get("automatic")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            }),
+            Some("snapshot.post") => Ok(Self::PlayerPostSnapshot {
+                request_id: id,
+                player_uuid: uuid,
+                player_name: name,
+            }),
+            Some("playerdata.fetch") => Ok(Self::PlayerFetchPlayerData {
+                request_id: id,
+                player_uuid: uuid,
+                player_name: name,
+            }),
+            Some("skin.apply") => Ok(Self::PlayerPublishSkin {
+                request_id: id,
+                player_uuid: uuid,
+                player_name: name,
+                png_base64: text("png_base64")?,
+                model: text("model")?,
+            }),
+            Some(other) => Err(format!("unknown companion command {other}")),
+            None => Err("companion command has no type".into()),
         }
     }
 
@@ -169,6 +519,39 @@ impl Request {
             Self::JoinGateCheck { .. } => field_str(event, "JoinGateDecision", "message")
                 .unwrap_or_default()
                 .to_string(),
+            Self::PlayerSessionStart { .. } => "ATProto login requested.".into(),
+            Self::PlayerSessionStatus { .. } => {
+                let state = field(event, "PlayerSessionStatus", "state").unwrap_or(&Value::Null);
+                match state {
+                    Value::String(text) => redact_urls_for_companion(text),
+                    Value::Object(map) => map
+                        .keys()
+                        .next()
+                        .map(|name| redact_urls_for_companion(name))
+                        .unwrap_or_else(|| "unknown session state".into()),
+                    _ => "unknown session state".into(),
+                }
+            }
+            Self::PlayerSessionLogout { .. } => field_str(event, "PlayerStatus", "text")
+                .unwrap_or("ATProto logout requested.")
+                .to_string(),
+            Self::PlayerPostText { .. }
+            | Self::PlayerPostImage { .. }
+            | Self::PlayerPostSnapshot { .. }
+            | Self::PlayerPublishSkin { .. } => format!(
+                "Posted: {}",
+                field_str(event, "PlayerPosted", "uri").unwrap_or("ok")
+            ),
+            Self::PlayerFetchPlayerData { .. } => {
+                let version = field(event, "PlayerDataFetched", "version")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let count = field(event, "PlayerDataFetched", "aspects")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                format!("Player data version {version} with {count} aspects")
+            }
         }
     }
 
@@ -230,6 +613,19 @@ fn profile_text(event: &Value) -> String {
         text.push_str(&format!(" · {}", short.replace('\n', " ")));
     }
     text
+}
+
+fn redact_urls_for_companion(text: &str) -> String {
+    text.split_whitespace()
+        .map(|word| {
+            if word.starts_with("http://") || word.starts_with("https://") {
+                "[link withheld]"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn notifications_text(event: &Value) -> String {
@@ -308,6 +704,156 @@ mod tests {
             let expected: Value = serde_json::from_str(&expected).unwrap();
             assert_eq!(wire, expected, "{wire}");
         }
+    }
+
+    #[test]
+    fn companion_commands_match_the_worker_enums() {
+        let uuid = "00000000-0000-4000-8000-000000000001";
+        let cases = [
+            (
+                Request::PlayerSessionStart {
+                    request_id: 7,
+                    player_uuid: uuid.into(),
+                    player_name: "Alex".into(),
+                    handle: "alex.test".into(),
+                }
+                .command(),
+                serde_json::to_string(&atmospheric::Command::PlayerSessionStart {
+                    request_id: 7,
+                    player_uuid: uuid.into(),
+                    player_name: "Alex".into(),
+                    handle: "alex.test".into(),
+                })
+                .unwrap(),
+            ),
+            (
+                Request::PlayerSessionStatus {
+                    request_id: 8,
+                    player_uuid: uuid.into(),
+                    player_name: "Alex".into(),
+                }
+                .command(),
+                serde_json::to_string(&atmospheric::Command::PlayerSessionStatus {
+                    request_id: 8,
+                    player_uuid: uuid.into(),
+                    player_name: "Alex".into(),
+                })
+                .unwrap(),
+            ),
+            (
+                Request::PlayerSessionLogout {
+                    request_id: 9,
+                    player_uuid: uuid.into(),
+                }
+                .command(),
+                serde_json::to_string(&atmospheric::Command::PlayerSessionLogout {
+                    request_id: 9,
+                    player_uuid: uuid.into(),
+                })
+                .unwrap(),
+            ),
+            (
+                Request::PlayerPostImage {
+                    request_id: 10,
+                    player_uuid: uuid.into(),
+                    player_name: "Alex".into(),
+                    png_base64: "AA==".into(),
+                    alt_text: "screenshot".into(),
+                    text: None,
+                    automatic: false,
+                }
+                .command(),
+                serde_json::to_string(&atmospheric::Command::PlayerPostImage {
+                    request_id: 10,
+                    player_uuid: uuid.into(),
+                    player_name: "Alex".into(),
+                    png_base64: "AA==".into(),
+                    alt_text: "screenshot".into(),
+                    text: None,
+                    automatic: false,
+                })
+                .unwrap(),
+            ),
+            (
+                Request::PlayerPublishSkin {
+                    request_id: 11,
+                    player_uuid: uuid.into(),
+                    player_name: "Alex".into(),
+                    png_base64: "AA==".into(),
+                    model: "slim".into(),
+                }
+                .command(),
+                serde_json::to_string(&atmospheric::Command::PlayerPublishSkin {
+                    request_id: 11,
+                    player_uuid: uuid.into(),
+                    player_name: "Alex".into(),
+                    png_base64: "AA==".into(),
+                    cape_base64: None,
+                    model: "slim".into(),
+                })
+                .unwrap(),
+            ),
+        ];
+        for (wire, expected) in cases {
+            let wire: Value = serde_json::from_str(&wire).unwrap();
+            let expected: Value = serde_json::from_str(&expected).unwrap();
+            assert_eq!(wire, expected, "{wire}");
+        }
+    }
+
+    #[test]
+    fn companion_json_uses_the_canonical_player_identity() {
+        let value = json!({
+            "v": 1,
+            "type": "post.screenshot",
+            "id": 42,
+            "png_base64": "AA==",
+            "alt_text": "cave",
+            "text": null,
+            "automatic": false
+        });
+        let request = Request::from_companion_json(&value, "uuid-canonical", "Alex").unwrap();
+        assert_eq!(
+            request,
+            Request::PlayerPostImage {
+                request_id: 42,
+                player_uuid: "uuid-canonical".into(),
+                player_name: "Alex".into(),
+                png_base64: "AA==".into(),
+                alt_text: "cave".into(),
+                text: None,
+                automatic: false,
+            }
+        );
+        assert!(
+            Request::from_companion_json(
+                &json!({"v":1,"type":"session.start","id":1,"handle":"a"}),
+                "uuid-canonical",
+                "Alex"
+            )
+            .is_ok()
+        );
+        assert!(
+            Request::from_companion_json(&json!({"v":2,"type":"session.status","id":1}), "u", "A")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn companion_failures_are_correlated_by_id_and_uuid() {
+        let request = Request::PlayerSessionStatus {
+            request_id: 7,
+            player_uuid: "uuid-a".into(),
+            player_name: "A".into(),
+        };
+        let failure = json!({"PlayerSessionFailed":{
+            "request_id":7,"player_uuid":"uuid-a","message":"http://secret"
+        }});
+        assert!(request.matches(&failure));
+        let wrong = json!({"PlayerSessionFailed":{
+            "request_id":7,"player_uuid":"uuid-b","message":"nope"
+        }});
+        assert!(!request.matches(&wrong));
     }
 
     #[test]
