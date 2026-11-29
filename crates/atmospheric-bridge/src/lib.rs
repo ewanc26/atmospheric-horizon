@@ -9,8 +9,14 @@
 //! - `POST /command` — one JSON `Command`, acknowledged with `202` and the
 //!   event cursor at the moment it was queued;
 //! - `GET /events?after=<cursor>&wait_ms=<ms>&limit=<n>` — a non-destructive
-//!   cursor read (optionally long-polled) of the worker's event stream;
+//!   cursor read (short bounded wait, at most 1 s) of the worker's event stream;
+//! - `GET /state` — the latest join-gate and session events at the current
+//!   cursor, for a consumer that started or reloaded after they were emitted;
 //! - `GET /healthz` — liveness only.
+//!
+//! Every command, event and state request requires `ATMOSPHERIC_BRIDGE_TOKEN`
+//! as a bearer token, and every route rejects foreign `Host` and any `Origin`
+//! header. There is no unauthenticated mode.
 //!
 //! The worker's events are not correlated with commands (some, like
 //! notification digests, are unsolicited), so a command is acknowledged
@@ -26,5 +32,5 @@ pub mod listen;
 
 pub use bridge::Bridge;
 pub use http::router::{BODY_LIMIT, Settings, router};
-pub use journal::buffer::{Journal, Page};
+pub use journal::buffer::{Journal, Page, Snapshot};
 pub use listen::address::{allowed_hosts, loopback};

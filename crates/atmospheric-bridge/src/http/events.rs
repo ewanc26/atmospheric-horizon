@@ -4,7 +4,7 @@
 //! - `after` — the last sequence number already seen (default 0: from the
 //!   oldest buffered event);
 //! - `wait_ms` — when nothing is newer than `after`, wait up to this long
-//!   for an event (default 0: answer at once; capped at 30 000);
+//!   for an event (default 0: answer at once; capped at 1 000);
 //! - `limit` — at most this many events (default 256, capped at 1024).
 //!
 //! Reads never consume events, so a retried request is harmless.
@@ -21,8 +21,9 @@ use super::reply;
 use super::router::AppState;
 use crate::journal::buffer::Entry;
 
-/// The longest accepted `wait_ms`.
-pub(super) const MAX_WAIT_MS: u64 = 30_000;
+/// The longest accepted `wait_ms`: a host plugin must poll, not block the
+/// bridge (and, through it, the server) on a slow worker.
+pub(super) const MAX_WAIT_MS: u64 = 1_000;
 /// The default and largest `limit`.
 pub(super) const DEFAULT_LIMIT: usize = 256;
 pub(super) const MAX_LIMIT: usize = 1024;

@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const HOST: &str = "127.0.0.1:8788";
+const TOKEN: &str = "test-token";
 
 fn temp_dir(tag: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -37,13 +38,13 @@ struct Harness {
 }
 
 impl Harness {
-    fn start(tag: &str, token: Option<&str>) -> Self {
+    fn start(tag: &str) -> Self {
         let options = WorkerOptions::new(temp_dir(tag)).no_browser();
         let bridge = Bridge::start(options, 64).expect("start the bridge");
         let app = router(
             Arc::clone(&bridge),
             Settings {
-                token: token.map(str::to_owned),
+                token: TOKEN.to_owned(),
                 allowed_hosts: allowed_hosts(8788),
             },
         );
@@ -63,14 +64,17 @@ impl Harness {
     }
 
     async fn post_command(&self, body: &str) -> (StatusCode, Value) {
-        self.send(command_request().body(Body::from(body.to_owned())).unwrap())
-            .await
+        self.send(
+            with_token(command_request(), Some(TOKEN))
+                .body(Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
     }
 
     async fn get(&self, uri: &str) -> (StatusCode, Value) {
         self.send(
-            Request::get(uri)
-                .header(header::HOST, HOST)
+            with_token(Request::get(uri).header(header::HOST, HOST), Some(TOKEN))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -102,6 +106,16 @@ impl Harness {
     }
 }
 
+fn with_token(
+    request: axum::http::request::Builder,
+    token: Option<&str>,
+) -> axum::http::request::Builder {
+    match token {
+        Some(token) => request.header(header::AUTHORIZATION, format!("Bearer {token}")),
+        None => request,
+    }
+}
+
 fn command_request() -> axum::http::request::Builder {
     Request::post("/command")
         .header(header::HOST, HOST)
@@ -110,7 +124,7 @@ fn command_request() -> axum::http::request::Builder {
 
 #[tokio::test]
 async fn startup_events_use_the_stdio_wire_format() {
-    let harness = Harness::start("startup", None);
+    let harness = Harness::start("startup");
     let (event, seq) = harness.wait_event(0, |e| e.get("Session").is_some()).await;
     assert_eq!(
         event,
@@ -136,7 +150,7 @@ async fn startup_events_use_the_stdio_wire_format() {
 
 #[tokio::test]
 async fn a_command_is_acknowledged_and_its_event_follows_the_cursor() {
-    let harness = Harness::start("status", None);
+    let harness = Harness::start("status");
     // Let the startup events land first.
     harness
         .wait_event(0, |e| e.get("JoinGateState").is_some())
@@ -172,10 +186,12 @@ async fn a_command_is_acknowledged_and_its_event_follows_the_cursor() {
         .app
         .clone()
         .oneshot(
-            Request::get(format!("/events?after={cursor}"))
-                .header(header::HOST, HOST)
-                .body(Body::empty())
-                .unwrap(),
+            with_token(
+                Request::get(format!("/events?after={cursor}")).header(header::HOST, HOST),
+                Some(TOKEN),
+            )
+            .body(Body::empty())
+            .unwrap(),
         )
         .await
         .unwrap();
@@ -187,7 +203,7 @@ async fn a_command_is_acknowledged_and_its_event_follows_the_cursor() {
 
 #[tokio::test]
 async fn malformed_commands_are_rejected_without_reaching_the_worker() {
-    let harness = Harness::start("framing", None);
+    let harness = Harness::start("framing");
     for body in [
         "",
         "{",
@@ -223,18 +239,25 @@ async fn malformed_commands_are_rejected_without_reaching_the_worker() {
             request = request.header(header::CONTENT_TYPE, content_type);
         }
         let (status, reply) = harness
-            .send(request.body(Body::from("\"Login\"")).unwrap())
+            .send(
+                with_token(request, Some(TOKEN))
+                    .body(Body::from("\"Login\""))
+                    .unwrap(),
+            )
             .await;
         assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
         assert_eq!(reply["error"], json!("unsupported_media_type"));
     }
     let (status, _) = harness
         .send(
-            Request::post("/command")
-                .header(header::HOST, HOST)
-                .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-                .body(Body::from("\"ColibriStatus\""))
-                .unwrap(),
+            with_token(
+                Request::post("/command")
+                    .header(header::HOST, HOST)
+                    .header(header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                Some(TOKEN),
+            )
+            .body(Body::from("\"ColibriStatus\""))
+            .unwrap(),
         )
         .await;
     assert_eq!(status, StatusCode::ACCEPTED);
@@ -247,7 +270,11 @@ async fn malformed_commands_are_rejected_without_reaching_the_worker() {
     let response = harness
         .app
         .clone()
-        .oneshot(command_request().body(Body::from(huge)).unwrap())
+        .oneshot(
+            with_token(command_request(), Some(TOKEN))
+                .body(Body::from(huge))
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
@@ -266,7 +293,7 @@ async fn malformed_commands_are_rejected_without_reaching_the_worker() {
 
 #[tokio::test]
 async fn host_guard_rejects_non_loopback_hosts_on_every_route() {
-    let harness = Harness::start("host", None);
+    let harness = Harness::start("host");
     for host in [
         Some("evil.example"),
         Some("evil.example:8788"),
@@ -274,7 +301,7 @@ async fn host_guard_rejects_non_loopback_hosts_on_every_route() {
         Some("127.0.0.1"),
         None,
     ] {
-        for uri in ["/healthz", "/events", "/command"] {
+        for uri in ["/healthz", "/events", "/state", "/command"] {
             let mut request = if uri == "/command" {
                 Request::post(uri).header(header::CONTENT_TYPE, "application/json")
             } else {
@@ -284,13 +311,16 @@ async fn host_guard_rejects_non_loopback_hosts_on_every_route() {
                 request = request.header(header::HOST, host);
             }
             let (status, reply) = harness
-                .send(request.body(Body::from("\"Shutdown\"")).unwrap())
+                .send(
+                    with_token(request, Some(TOKEN))
+                        .body(Body::from("\"ServerAccountStatus\""))
+                        .unwrap(),
+                )
                 .await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{host:?} {uri}");
             assert_eq!(reply["error"], json!("forbidden_host"));
         }
     }
-    // The worker never saw the rejected Shutdown commands.
     assert!(harness.bridge.is_running());
     for host in ["localhost:8788", "LOCALHOST:8788", "[::1]:8788"] {
         let (status, _) = harness
@@ -307,35 +337,59 @@ async fn host_guard_rejects_non_loopback_hosts_on_every_route() {
 }
 
 #[tokio::test]
-async fn bearer_token_gates_commands_and_events_but_not_health() {
-    let harness = Harness::start("auth", Some("s3cret-token"));
-    let authorized = |request: axum::http::request::Builder, token: Option<&str>| match token {
-        Some(token) => request.header(header::AUTHORIZATION, token),
-        None => request,
-    };
+async fn origin_headers_are_rejected_on_every_route() {
+    let harness = Harness::start("origin");
+    for origin in ["http://evil.example", "null"] {
+        for uri in ["/healthz", "/events", "/state", "/command"] {
+            let mut request = if uri == "/command" {
+                command_request()
+            } else {
+                Request::get(uri).header(header::HOST, HOST)
+            };
+            request = request.header(header::ORIGIN, origin);
+            let (status, reply) = harness
+                .send(
+                    with_token(request, Some(TOKEN))
+                        .body(Body::from("\"ServerAccountStatus\""))
+                        .unwrap(),
+                )
+                .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{origin} {uri}");
+            assert_eq!(reply["error"], json!("forbidden_origin"));
+        }
+    }
+    assert!(harness.bridge.is_running());
+    harness.shutdown();
+}
+
+#[tokio::test]
+async fn bearer_token_gates_commands_events_and_state_but_not_health() {
+    let harness = Harness::start("auth");
     for token in [
         None,
         Some("Bearer wrong"),
-        Some("Basic s3cret-token"),
+        Some("Basic test-token"),
         Some("Bearer"),
     ] {
         let (status, reply) = harness
             .send(
-                authorized(command_request(), token)
+                with_token(command_request(), token)
                     .body(Body::from("\"ColibriStatus\""))
                     .unwrap(),
             )
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{token:?}");
         assert_eq!(reply["error"], json!("unauthorized"));
-        let (status, _) = harness
-            .send(
-                authorized(Request::get("/events").header(header::HOST, HOST), token)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{token:?}");
+        for uri in ["/events", "/state"] {
+            let (status, _) = harness
+                .send(
+                    with_token(Request::get(uri).header(header::HOST, HOST), token)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri} {token:?}");
+        }
     }
     let response = harness
         .app
@@ -354,29 +408,27 @@ async fn bearer_token_gates_commands_and_events_but_not_health() {
             .is_some_and(|value| value.to_str().unwrap().starts_with("Bearer"))
     );
 
-    let (status, _) = harness
+    let (status, _) = harness.post_command("\"ColibriStatus\"").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let (status, page) = harness.get("/events?after=0").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page["events"].is_array());
+    let (status, snapshot) = harness.get("/state").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        snapshot["instance"],
+        harness.get("/state").await.1["instance"]
+    );
+
+    // Health stays public and says nothing about the account.
+    let (status, health) = harness
         .send(
-            authorized(command_request(), Some("Bearer s3cret-token"))
-                .body(Body::from("\"ColibriStatus\""))
+            Request::get("/healthz")
+                .header(header::HOST, HOST)
+                .body(Body::empty())
                 .unwrap(),
         )
         .await;
-    assert_eq!(status, StatusCode::ACCEPTED);
-    let (status, page) = harness
-        .send(
-            authorized(
-                Request::get("/events?after=0").header(header::HOST, HOST),
-                Some("bearer s3cret-token"),
-            )
-            .body(Body::empty())
-            .unwrap(),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(page["events"].is_array());
-
-    // Health stays public and says nothing about the account.
-    let (status, health) = harness.get("/healthz").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(health["ok"], json!(true));
     assert_eq!(health["worker"], json!("running"));
@@ -387,13 +439,88 @@ async fn bearer_token_gates_commands_and_events_but_not_health() {
 }
 
 #[tokio::test]
+async fn denied_commands_never_reach_the_worker() {
+    let harness = Harness::start("deny");
+    harness
+        .wait_event(0, |e| e.get("JoinGateState").is_some())
+        .await;
+    let before = harness.get("/state").await.1["cursor"].as_u64().unwrap();
+    for body in [
+        "\"Shutdown\"",
+        r#"{"PostImage":{"path":"/etc/passwd","alt_text":"","text":null,"automatic":false}}"#,
+        r#"{"PostSkin":{"skin_path":null,"cape_path":null,"model":"default"}}"#,
+        r#"{"SetProfileImage":{"field":"avatar","path":"/etc/passwd"}}"#,
+    ] {
+        let (status, reply) = harness.post_command(body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}: {reply}");
+        assert_eq!(reply["error"], json!("command_denied"));
+    }
+    // No denied command emitted an event, and the worker is still running.
+    let after = harness.get("/state").await.1["cursor"].as_u64().unwrap();
+    assert_eq!(after, before);
+    assert!(harness.bridge.is_running());
+    harness.shutdown();
+}
+
+#[tokio::test]
+async fn state_replays_only_the_latest_state_events() {
+    let harness = Harness::start("state");
+    harness
+        .wait_event(0, |e| e.get("JoinGateState").is_some())
+        .await;
+    let (status, snapshot) = harness.get("/state").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(snapshot["instance"].as_str().is_some_and(|i| !i.is_empty()));
+    let cursor = snapshot["cursor"].as_u64().unwrap();
+    assert!(cursor >= 2);
+    assert_eq!(
+        snapshot["join_gate"]["JoinGateState"]["enabled"],
+        json!(false)
+    );
+    assert_eq!(snapshot["session"], json!({ "Session": "LoggedOut" }));
+
+    // An ordinary command advances the cursor but does not turn /state into
+    // a replay of the whole event history.
+    let (status, _) = harness.post_command("\"ServerAccountStatus\"").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    harness
+        .wait_event(cursor, |e| e.get("ServerAccount").is_some())
+        .await;
+    let (_, later) = harness.get("/state").await;
+    assert!(later["cursor"].as_u64().unwrap() > cursor);
+    assert_eq!(later["join_gate"], snapshot["join_gate"]);
+    assert_eq!(later["session"], snapshot["session"]);
+    assert_eq!(later["instance"], snapshot["instance"]);
+    assert!(later.get("ServerAccount").is_none());
+    harness.shutdown();
+}
+
+#[tokio::test]
+async fn wait_ms_is_capped_at_one_second() {
+    let harness = Harness::start("wait");
+    harness
+        .wait_event(0, |e| e.get("JoinGateState").is_some())
+        .await;
+    let after = harness.get("/state").await.1["cursor"].as_u64().unwrap();
+    let started = Instant::now();
+    let (status, page) = harness
+        .get(&format!("/events?after={after}&wait_ms=60000"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(started.elapsed() < Duration::from_secs(3), "{page}");
+    assert!(page["events"].as_array().unwrap().is_empty());
+    harness.shutdown();
+}
+
+#[tokio::test]
 async fn shutdown_stops_the_worker_and_further_commands() {
-    let harness = Harness::start("shutdown", None);
+    let harness = Harness::start("shutdown");
     let (status, _) = harness.get("/healthz").await;
     assert_eq!(status, StatusCode::OK);
 
-    let (status, _) = harness.post_command("\"Shutdown\"").await;
-    assert_eq!(status, StatusCode::ACCEPTED);
+    // Shutdown is deliberately not available over HTTP; the supervisor uses
+    // a signal, which is what Bridge::shutdown() models here.
+    harness.bridge.shutdown();
     let (status, health) = harness.get("/healthz").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(health["worker"], json!("stopped"));
@@ -413,7 +540,6 @@ async fn shutdown_stops_the_worker_and_further_commands() {
         }
         assert!(Instant::now() < deadline, "journal never stopped");
     }
-    // Caught up with the stream: the long poll still returns at once.
     let (_, page) = harness.get("/events?after=0").await;
     let next = page["next"].as_u64().unwrap();
     let started = Instant::now();

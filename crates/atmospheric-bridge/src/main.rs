@@ -12,10 +12,11 @@
 //! - `--listen <ip:port>` — a loopback address (or `ATMOSPHERIC_BRIDGE_ADDR`;
 //!   default `127.0.0.1:8788`; port 0 picks a free port);
 //! - `--no-browser` — never open the system browser for OAuth logins;
-//! - `ATMOSPHERIC_BRIDGE_TOKEN` — when set and non-empty, `/command` and
-//!   `/events` require `Authorization: Bearer <token>`. It is read from the
-//!   environment only, never from the command line (which `ps` shows), and
-//!   is never printed.
+//! - `ATMOSPHERIC_BRIDGE_TOKEN` — **required**. Every `/command`, `/events` and
+//!   `/state` request must carry `Authorization: Bearer <token>`. It is read
+//!   from the environment only, never from the command line (which `ps` shows),
+//!   and is never printed. The bridge exits before binding if it is unset or
+//!   empty; there is no open mode.
 //!
 //! Once bound, one JSON line `{"listen":"<ip:port>"}` goes to stdout so a
 //! supervisor can find a port-0 listener; all other diagnostics go to
@@ -80,6 +81,20 @@ fn exit_usage(message: &str) -> ! {
     std::process::exit(2);
 }
 
+/// The bearer secret is mandatory: loopback alone is not an access control.
+fn required_token() -> Result<String, &'static str> {
+    let token = std::env::var("ATMOSPHERIC_BRIDGE_TOKEN").map_err(|_| {
+        "ATMOSPHERIC_BRIDGE_TOKEN is required; export a random secret before starting the bridge"
+    })?;
+    let token = token.trim().to_owned();
+    if token.is_empty() {
+        return Err(
+            "ATMOSPHERIC_BRIDGE_TOKEN is empty; export a random secret before starting the bridge",
+        );
+    }
+    Ok(token)
+}
+
 #[tokio::main]
 async fn main() {
     if let Err(error) = run().await {
@@ -91,10 +106,9 @@ async fn main() {
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = parse_args();
     let address = loopback(&args.listen)?;
-    let token = std::env::var("ATMOSPHERIC_BRIDGE_TOKEN")
-        .ok()
-        .map(|token| token.trim().to_owned())
-        .filter(|token| !token.is_empty());
+    // Fail closed before binding: an unauthenticated loopback listener would
+    // let any local process drive the operator's account.
+    let token = required_token()?;
 
     // Bind before starting the worker, so a taken port fails fast.
     let listener = tokio::net::TcpListener::bind(address).await?;
@@ -115,15 +129,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     println!("{}", serde_json::json!({ "listen": bound.to_string() }));
-    eprintln!(
-        "atmospheric-bridge: listening on http://{bound} (bearer auth {})",
-        if token.is_some() { "on" } else { "off" }
-    );
-    if token.is_none() {
-        eprintln!(
-            "atmospheric-bridge: ATMOSPHERIC_BRIDGE_TOKEN is not set; any local process can send commands"
-        );
-    }
+    eprintln!("atmospheric-bridge: listening on http://{bound} (bearer auth required)");
 
     // Signals ask the worker to stop; the listener then stops once the worker
     // has ended, whatever ended it.

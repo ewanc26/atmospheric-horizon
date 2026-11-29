@@ -293,13 +293,14 @@ are read from a cursor:
   event sequence number at the moment the command was queued, so everything it
   causes has `seq > N`; `400 {"error":"bad_command","message":…}` for a body
   that does not parse as exactly one command (unlike stdio, nothing is emitted
-  into the event stream); `415 unsupported_media_type`;
-  `413` above the body limit; `503 worker_stopped` once the worker has shut
-  down.
+  into the event stream); `403 {"error":"command_denied"}` for a command on the
+  deny list; `415 unsupported_media_type`; `413` above the body limit;
+  `503 worker_stopped` once the worker has shut down.
 - `GET /events?after=N&wait_ms=W&limit=L` — every buffered event with
   `seq > N` (default 0), at most `L` (default 256, max 1024). With `W > 0`
-  (max 30 000) and nothing newer, the request waits until an event arrives,
-  the worker stops, or `W` elapses. Reply:
+  (max 1000) and nothing newer, the request waits until an event arrives,
+  the worker stops, or `W` elapses. The cap keeps a host plugin from parking a
+  request — and the plugin's WASM store — on a slow worker. Reply:
   `{"events":[{"seq":1,"event":{"Session":"LoggedOut"}},…],"next":M,"missed":K,"reset":false,"stopped":false,"instance":"…"}`.
   `event` is byte-for-byte the stdio event JSON. Reads are non-destructive;
   pass `next` as the next `after`. The journal keeps the newest 4096 events;
@@ -307,11 +308,15 @@ are read from a cursor:
   A cursor ahead of the newest event (left over from an earlier process)
   restarts from 0 with `reset: true`; sequence numbers restart at 1 per
   process, and `instance` changes with it, so a client that sees a new
-  `instance` should reset its cursor. Startup events (`Session`,
-  `JoinGateState`, resume results) are buffered from the first moment, so a
-  host that connects late still reads them from `after=0`.
+  `instance` should reset its cursor.
+- `GET /state` — `200 {"instance":"…","cursor":N,"join_gate":<event|null>,"session":<event|null>}`.
+  Only the latest `JoinGateState` and `Session` events are returned, so a
+  plugin that starts or hot-reloads can seed its gate from the snapshot at
+  `cursor` and then read `/events?after=cursor` without replaying old kicks,
+  decisions or capability URLs. Both fields are `null` before the worker has
+  emitted them.
 - `GET /healthz` — `200 {"ok":true,"worker":"running","version":…}`, or
-  `503` with `"worker":"stopped"` after `Shutdown`. Never token-gated and
+  `503` with `"worker":"stopped"` after a signal. Never token-gated and
   carries no account data.
 - Anything else: `404 {"error":"not_found"}` (or `405` for a wrong method).
 
@@ -319,19 +324,24 @@ are read from a cursor:
 `127.0.0.1:8788`) must be loopback or the binary exits with status 1. Loopback
 alone does not stop a DNS-rebound browser page, so every route also requires a
 `Host` of `127.0.0.1`, `localhost` or `[::1]` with the actually bound port
-(`403 forbidden_host`). Requiring `application/json` keeps browsers from
-sending commands as CORS simple requests. When `ATMOSPHERIC_BRIDGE_TOKEN` is
-set, `/command` and `/events` require `Authorization: Bearer <token>`
+(`403 forbidden_host`) and refuses any request carrying an `Origin` header
+(`403 forbidden_origin`). Requiring `application/json` keeps browsers from
+sending commands as CORS simple requests. `ATMOSPHERIC_BRIDGE_TOKEN` is
+**required**: the bridge exits before binding if it is unset or empty, and
+`/command`, `/events` and `/state` require `Authorization: Bearer <token>`
 (`401 unauthorized` with `WWW-Authenticate: Bearer`), compared in constant
-time. `/events` is gated as well as `/command` because the stream carries
+time. `/events` and `/state` are gated as well as `/command` because they carry
 DIDs, OAuth authorize URLs and one-time link and skin URLs. The token is read
 from the environment only — never argv, which `ps` shows — and the bridge
-never prints the token, command bodies or parse errors (which can quote body
-fragments such as a `SaveConfig` app password); those go only to the caller.
+never prints the token, command bodies or parse errors; those go only to the
+caller. `SaveConfig`, `Shutdown`, `PostImage`, `PostSkin` and
+`SetProfileImage` are denied before they reach the worker: the first carries
+stored secrets, the second belongs to the supervisor's signal path, and the
+rest read caller-supplied paths on the worker host.
 
 **Lifecycle.** The bridge binds before it starts the worker, so a taken port
-fails fast. `Shutdown` over HTTP drops the command sender (further commands get
-`503`); SIGINT/SIGTERM send `Shutdown`. When the worker thread ends for any
+fails fast. Over HTTP `Shutdown` is denied (`403 command_denied`); SIGINT/SIGTERM
+send it through the supervisor path instead. When the worker thread ends for any
 reason its event sender drops, the pump marks the journal stopped, waiting
 long polls return with `stopped: true`, and the listener shuts down
 gracefully; the process then exits 0.
