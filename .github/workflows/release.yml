@@ -3,8 +3,8 @@ name: Release
 # Cut a release by pushing an annotated tag from main:
 #   git tag -a v0.2.0 -m "atmospheric-horizon 0.2.0" && git push origin v0.2.0
 # This workflow builds the sidecar worker for each supported OS, packs the
-# mixins bundle, writes SHA256SUMS, and attaches everything to the GitHub
-# Release for the tag.
+# mixins bundle, builds the Pumpkin bridge and WASM component, writes
+# SHA256SUMS, and attaches everything to the GitHub Release for the tag.
 
 on:
   push:
@@ -94,9 +94,45 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  pumpkin:
+    name: Pumpkin integration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Build the loopback bridge
+        run: cargo build --locked --release -p atmospheric-bridge
+
+      - name: Build the Pumpkin WASM component
+        run: bash scripts/build-pumpkin.sh
+
+      - name: Package the Pumpkin integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp target/release/atmospheric-bridge \
+            "dist/atmospheric-bridge-${GITHUB_REF_NAME}-linux-x86_64"
+          cp crates/atmospheric-pumpkin/target/wasm32-wasip2/release/atmospheric_pumpkin.wasm \
+            "dist/atmospheric-${GITHUB_REF_NAME}.wasm"
+          cp docs/PUMPKIN_PORT.md "dist/PUMPKIN_PORT-${GITHUB_REF_NAME}.md"
+          cp docs/PUMPKIN_CONFIG.example.json \
+            "dist/PUMPKIN_CONFIG.example-${GITHUB_REF_NAME}.json"
+          cp pumpkin-compatibility.json \
+            "dist/pumpkin-compatibility-${GITHUB_REF_NAME}.json"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pumpkin-integration
+          path: dist/*
+          if-no-files-found: error
+
   release:
     name: publish release
-    needs: [worker, mixins]
+    needs: [worker, mixins, pumpkin]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8

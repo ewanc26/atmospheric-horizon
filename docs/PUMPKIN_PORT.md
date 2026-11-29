@@ -322,7 +322,7 @@ The plugin lives in `crates/atmospheric-pumpkin`, excluded from the root workspa
 # prints crates/atmospheric-pumpkin/target/wasm32-wasip2/release/atmospheric_pumpkin.wasm
 ```
 
-The script selects the toolchain with `rustup show active-toolchain` and passes `RUSTC=$(rustup which rustc)` to avoid Homebrew's `cargo`/`rustc` shadowing the rustup shim. Run the host-side tests and lints from the same crate with `cargo test --locked` and `cargo clippy --locked --all-targets -- -D warnings`; the root workspace gates are `cargo fmt --all -- --check`, `cargo test --locked --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings` [validated].
+The script selects the toolchain with `rustup show active-toolchain` and passes `RUSTC=$(rustup which rustc)` to avoid Homebrew's `cargo`/`rustc` shadowing the rustup shim. `./scripts/check-pumpkin.sh` runs the format, host test, host clippy, WASI clippy and component build checks with that same pinned toolchain [validated]; CI uses it in the `pumpkin-plugin` job. The root workspace gates remain `cargo fmt --all -- --check`, `cargo test --locked --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings` [validated].
 
 The plugin lockfile is committed. The generated component is about 986 KB and contains no ATProto credentials or PDS URLs.
 
@@ -349,7 +349,7 @@ blocked_permissions = ["http.outbound", "network.outbound"]
 loopback_only = true
 ```
 
-The plugin does **not** read bridge settings from environment variables. On first load it creates `plugins/data/atmospheric/config.json`; replace it before arming hooks:
+The plugin does **not** read bridge settings from environment variables. On first load it creates `plugins/data/atmospheric/config.json`; replace it before arming hooks. The same safe starting values ship as [`docs/PUMPKIN_CONFIG.example.json`](docs/PUMPKIN_CONFIG.example.json):
 
 ```json
 {
@@ -398,10 +398,10 @@ Merge A first, then rebase B onto it. Follow `AGENTS.md`: atomic commits, linear
 - [x] Contract test: the plugin's hand-written JSON is exercised against the worker's externally tagged `Command`/`Event` shapes in its host tests.
 - [x] Port the behaviour needed at this stage: fail-closed gate wait, cache, sweep-safe routing, remote-text cleanup, command parsing and per-player routing [validated].
 - [x] Network disclosure: `README.md` (Network use) and `docs/ARCHITECTURE.md` now describe the loopback listener, its token, the socket-only client and its stored config.
-- [ ] Add a CI job that builds, lints and tests the plugin for `wasm32-wasip2`. Do not weaken the existing `check` job.
-- [ ] Add release artifacts for the bridge and `.wasm`, with `SHA256SUMS` entries. Leave existing Horizon artifacts unchanged.
-- [ ] Add the Pumpkin compatibility manifest and record a checksum for the exact `26.63` binary.
-- [ ] Declare licences in every new manifest.
+- [x] Add a CI job that builds, lints and tests the plugin for `wasm32-wasip2`. The existing `check` job is unchanged.
+- [x] Add release artifacts for the bridge and `.wasm`, with `SHA256SUMS` entries. Existing Horizon artifacts are unchanged.
+- [x] Add the Pumpkin compatibility manifest (`pumpkin-compatibility.json`) and record the exact `26.63` binary checksum.
+- [x] Declare licences in every new manifest; `crates/atmospheric-pumpkin/Cargo.toml` declares `AGPL-3.0-only`, as the bridge and existing workspace crates do.
 - [x] Write operator install documentation from a real run, and replace the expected commands above.
 - [x] Run Gate 1 on the integrated result and record it here [validated].
 
