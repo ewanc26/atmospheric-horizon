@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "name": "atmospheric-pumpkin",
+  "scope": "server-side integration",
+  "parity_claim": "none",
+  "validated_on": "2026-11-29",
+  "pumpkin": {
+    "reported_version": "0.2.2+26.3-26.63",
+    "binary": "/Volumes/Storage/Services/server/MC/Pumpkin/target/release/pumpkin",
+    "binary_sha256": "caf8be61a4dee534d015c80bbfa8dc205659d663e00d449d8c7a0f2dc1d87b1f",
+    "binary_size_bytes": 111249584,
+    "source_checkout_observed_revision": "2b0cfa4ec8f0107114d515ea1d58e3f28b01f5c2",
+    "source_checkout_observed_description": "canary-42-g2b0cfa4ec"
+  },
+  "plugin_api": {
+    "crate": "pumpkin-plugin-api",
+    "version": "0.2.1+26.3-26.51",
+    "wit_package": "pumpkin:plugin@0.1.0",
+    "wit_directory": "/Volumes/Storage/Services/server/MC/Pumpkin/crates/pumpkin-plugin-wit/v0.1",
+    "wit_file_count": 46,
+    "wit_aggregate_sha256": "4fac41d3267d047ac7ff8ac52df007994d07353bcc1f39a26731e9da00b8b544",
+    "byte_identical_to_published_wit": true
+  },
+  "plugin": {
+    "crate": "crates/atmospheric-pumpkin",
+    "target": "wasm32-wasip2",
+    "metadata_name": "atmospheric",
+    "requested_permissions": [
+      "network.tcp.connect",
+      "network.loopback",
+      "fs.read.data",
+      "fs.write.data"
+    ],
+    "forbidden_permissions": ["http.outbound", "network.outbound"],
+    "artifact_sha256": "6f183a41d52984efe4d5acbf416e6f4acdd661d96b983288ad1ca6fa8ae01bbe"
+  },
+  "bridge": {
+    "crate": "crates/atmospheric-bridge",
+    "artifact_sha256": "35f91e46c1d90c64492dd418a7ac82e6f22485b640db394023cb913faa4a08c4",
+    "listen_address": "127.0.0.1:8788",
+    "authentication": "required bearer token"
+  },
+  "gates": {
+    "gate1_passed": true,
+    "gate2_losses_accepted": true,
+    "live_world_mode": "observation-only",
+    "real_credentials_configured": false
+  }
+}

@@ -61,6 +61,18 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+  pumpkin-plugin:
+    name: Pumpkin WASM plugin
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Format, test, lint and build the component
+        run: bash scripts/check-pumpkin.sh
+
   server-docker:
     runs-on: ubuntu-latest
     timeout-minutes: 20
