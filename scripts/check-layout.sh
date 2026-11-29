@@ -44,6 +44,7 @@ scope_roots=(
   "crates/atmospheric-server/tests"
   "crates/atmospheric-bridge/src"
   "crates/atmospheric-bridge/tests"
+  "crates/atmospheric-pumpkin/src"
   "mixins"
 )
 for root in "${scope_roots[@]}"; do
@@ -65,6 +66,7 @@ migrated_roots=(
   "crates/atmospheric/src"
   "crates/atmospheric-server/src"
   "crates/atmospheric-bridge/src"
+  "crates/atmospheric-pumpkin/src"
 )
 for root in "${migrated_roots[@]}"; do
   if [[ ! -d "$root" ]]; then

@@ -32,6 +32,11 @@ for path in \
   crates/atmospheric-bridge/src/main.rs \
   crates/atmospheric-bridge/src/http/mod.rs \
   crates/atmospheric-bridge/src/http/router.rs \
+  crates/atmospheric-pumpkin/src/lib.rs \
+  crates/atmospheric-pumpkin/src/client/mod.rs \
+  crates/atmospheric-pumpkin/src/client/bridge.rs \
+  crates/atmospheric-pumpkin/src/config/mod.rs \
+  crates/atmospheric-pumpkin/src/config/settings.rs \
   crates/atmospheric/examples/pds_check.rs \
   mixins/atmospheric/runtime.rs \
   mixins/atmospheric/colibri/join.rs; do
@@ -99,5 +104,10 @@ expect_failure "multi-word bridge atom" \
   "crates/atmospheric-bridge/src/http/bad_name.rs: Rust file names must be a single lowercase word plus .rs"
 rm -f "$fixture/crates/atmospheric-bridge/src/http/bad_name.rs"
 
+make_file crates/atmospheric-pumpkin/src/flat.rs
+expect_failure "flat plugin crate root" \
+  "crates/atmospheric-pumpkin/src/flat.rs: crate-root modules must live in a scope directory"
+rm -f "$fixture/crates/atmospheric-pumpkin/src/flat.rs"
+
 check_passes
-printf 'layout tests: valid fixture and 7 violations handled\n'
+printf 'layout tests: valid fixture and 8 violations handled\n'

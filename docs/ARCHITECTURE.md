@@ -261,22 +261,27 @@ storage folder; the boundary stays exactly as it is either way.
 M2's standalone end-to-end proof still runs the worker against a real PDS —
 see "Manual check" below.
 
-### Stage 1A: the loopback HTTP transport (`crates/atmospheric-bridge`)
+### Stage 1A: the loopback HTTP transport and Pumpkin client (`crates/atmospheric-bridge`, `crates/atmospheric-pumpkin`)
 
 The Pumpkin port replaces only the host-specific mixin layer. A Pumpkin WASM
-plugin cannot spawn a child and own its stdio, but it can make `wasi:http`
-requests to loopback, so `atmospheric-bridge` runs the **unchanged**
-`atmospheric::worker::spawn` in-process and carries the same channel pair over
-HTTP. It is a host transport like the stdio binary, not a protocol layer: it
-performs no AT Protocol, identity-service or disk I/O of its own, and every
-such operation stays in `worker/service.rs`. Its only socket is the loopback
-listener. The stdio `atmospheric-worker` and the Horizon attach path are
-unchanged.
+plugin cannot spawn a child and own its stdio, so `atmospheric-bridge` runs the
+**unchanged** `atmospheric::worker::spawn` in-process and carries the same
+channel pair over HTTP. It is a host transport like the stdio binary, not a
+protocol layer: it performs no AT Protocol, identity-service or disk I/O of its
+own, and every such operation stays in `worker/service.rs`. Its only socket is
+the loopback listener. The thin Pumpkin client is a separate WASM component;
+the stdio `atmospheric-worker` and the Horizon attach path are unchanged.
+
+The client uses HTTP/1.1 over `wasi:sockets` (`std::net::TcpStream`), requesting
+only `network.tcp.connect` and `network.loopback` plus its own data-folder
+permissions. It does **not** request `http.outbound`, whose host check is not
+confined to loopback. Its `config.json` holds only the loopback URL and bearer
+token; ATProto credentials stay in the bridge worker's data folder.
 
 ```text
 host plugin ──POST /command──▶ ┌ atmospheric-bridge ─────────────────────┐
- (wasi:http,                   │ Sender<Command> ─▶ worker thread (tokio) │──▶ PDS, AppView,
-  loopback)  ◀─GET /events──── │ Journal ◀─ pump thread ◀─ Receiver<Event>│    identity service
+ (wasi:sockets,                │ Sender<Command> ─▶ worker thread (tokio) │──▶ PDS, AppView,
+  loopback, token) ◀─/events── │ Journal ◀─ pump thread ◀─ Receiver<Event>│    identity service
                                └──────────────────────────────────────────┘
 ```
 
@@ -345,6 +350,17 @@ send it through the supervisor path instead. When the worker thread ends for any
 reason its event sender drops, the pump marks the journal stopped, waiting
 long polls return with `stopped: true`, and the listener shuts down
 gracefully; the process then exits 0.
+
+**Guest execution.** Interface 0.1 plugins share a sequential WASM store, so
+the Pumpkin component registers no tick handler and never waits on the worker
+inside a game callback. Commands, chat and join events only enqueue work;
+scheduler tasks perform the bounded socket calls, poll events with `wait_ms=0`,
+and deliver results. The pre-login gate refuses first contact with
+“verifying, reconnect shortly”, caches the worker's verdict by UUID and
+request id, and allows or denies on reconnect. Gate denial text is redacted
+plugin-side before it is cached. A new bridge `instance` clears cached
+decisions; plugin hot reload issues fresh ids. Capability URLs go only to the
+requesting player's UUID and are never logged or broadcast.
 
 The tests drive a real worker on an empty data dir, so no network is touched:
 `tests/http.rs` pins the startup events and a `ServerAccountStatus` round trip
