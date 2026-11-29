@@ -78,6 +78,23 @@ pub struct RpgDiscovery {
     pub renamed: bool,
 }
 
+/// The state of one player's linked ATProto session, as reported to the
+/// requesting player's client companion. It deliberately carries no token,
+/// DPoP key or capability URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayerSessionState {
+    /// The UUID has no link in the identity service.
+    NotLinked,
+    /// The player has no session yet.
+    LoggedOut,
+    /// An OAuth flow is in progress for this player.
+    LoggingIn,
+    /// The player's linked DID is authenticated.
+    LoggedIn { did: String, handle: String },
+    /// Login or a write failed. The message is HUD-safe and URL-redacted.
+    Failed { message: String },
+}
+
 /// What the game side asks the worker thread to do.
 // Serde: the sidecar worker binary (M17) reads/writes these as newline-
 // delimited JSON over stdio, externally tagged (the serde default):
@@ -415,6 +432,68 @@ pub enum Command {
     Logout,
     /// Shut the worker thread down.
     Shutdown,
+
+    // --- Additive per-player sessions for the Fabric client companion. ---
+    // The worker remains the only holder of ATProto credentials. These
+    // commands never carry a token, DID assertion or file path; the worker
+    // checks every write against the identity service's UUID -> DID link.
+    /// Start a localhost OAuth login bound to one player's UUID.
+    PlayerSessionStart {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+        handle: String,
+    },
+    /// Report one player's session state.
+    PlayerSessionStatus {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+    },
+    /// Log out and forget one player's persisted session.
+    PlayerSessionLogout {
+        request_id: u64,
+        player_uuid: String,
+    },
+    /// Publish a text post as the player's linked account.
+    PlayerPostText {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+        text: String,
+    },
+    /// Publish a screenshot whose PNG bytes came from the player's client.
+    /// The worker never reads a path supplied by a game client.
+    PlayerPostImage {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+        png_base64: String,
+        alt_text: String,
+        text: Option<String>,
+        automatic: bool,
+    },
+    /// Publish the player's ATProto snapshot from their own session.
+    PlayerPostSnapshot {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+    },
+    /// Fetch the player's verified snapshot aspects for the client HUD.
+    PlayerFetchPlayerData {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+    },
+    /// Publish a skin record from PNG bytes supplied by the player's client.
+    PlayerPublishSkin {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+        png_base64: String,
+        cape_base64: Option<String>,
+        model: String,
+    },
 }
 
 /// What the worker thread reports back to the game side.
@@ -673,6 +752,66 @@ pub enum Event {
         player_uuid: String,
         url: String,
         expires_at: u64,
+    },
+
+    // --- Additive per-player session replies. ---
+    /// The authorize URL for one player's OAuth flow. This is a capability
+    /// URL: the Pumpkin plugin must send it only to `player_uuid`, never log
+    /// it and never place it in kick, action-bar or HUD text.
+    PlayerSessionAuthorize {
+        request_id: u64,
+        player_uuid: String,
+        handle: String,
+        url: String,
+    },
+    /// One player's session state, correlated with their status request.
+    PlayerSessionStatus {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+        state: PlayerSessionState,
+    },
+    /// One player's OAuth flow ended: ready for writes or URL-safe failure.
+    PlayerSessionReady {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+        did: String,
+        handle: String,
+    },
+    /// A failure bound to one player's request. `message` is URL-redacted.
+    PlayerSessionFailed {
+        request_id: u64,
+        player_uuid: String,
+        message: String,
+    },
+    /// A per-player write succeeded.
+    PlayerPosted {
+        request_id: u64,
+        player_uuid: String,
+        uri: String,
+    },
+    /// Verified snapshot aspects for one player's client companion.
+    PlayerDataFetched {
+        request_id: u64,
+        player_uuid: String,
+        player_name: String,
+        version: i64,
+        aspects: Vec<PlayerAspect>,
+    },
+    /// A skin image for the requesting player's client to apply locally.
+    PlayerSkinImage {
+        request_id: u64,
+        player_uuid: String,
+        did: String,
+        png_base64: String,
+        model: String,
+    },
+    /// A short status line for the requesting player's HUD.
+    PlayerStatus {
+        request_id: u64,
+        player_uuid: String,
+        text: String,
     },
 }
 
@@ -1325,6 +1464,94 @@ mod tests {
             },
         ];
         for event in events {
+            let line = serde_json::to_string(&event).unwrap();
+            assert!(!line.contains('\n'));
+            let back: Event = serde_json::from_str(&line).unwrap();
+            assert_eq!(format!("{back:?}"), format!("{event:?}"));
+        }
+    }
+
+    /// The companion protocol is additive: new variants keep the same
+    /// externally tagged wire as every existing command and event.
+    #[test]
+    fn player_session_wire_shapes() {
+        assert_eq!(
+            serde_json::to_string(&Command::PlayerSessionStatus {
+                request_id: 7,
+                player_uuid: "00000000-0000-4000-8000-000000000001".into(),
+                player_name: "Alex".into(),
+            })
+            .unwrap(),
+            r#"{"PlayerSessionStatus":{"request_id":7,"player_uuid":"00000000-0000-4000-8000-000000000001","player_name":"Alex"}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Command::PlayerPostImage {
+                request_id: 8,
+                player_uuid: "00000000-0000-4000-8000-000000000001".into(),
+                player_name: "Alex".into(),
+                png_base64: "AA==".into(),
+                alt_text: "screenshot".into(),
+                text: None,
+                automatic: false,
+            })
+            .unwrap(),
+            r#"{"PlayerPostImage":{"request_id":8,"player_uuid":"00000000-0000-4000-8000-000000000001","player_name":"Alex","png_base64":"AA==","alt_text":"screenshot","text":null,"automatic":false}}"#
+        );
+
+        let authorize = Event::PlayerSessionAuthorize {
+            request_id: 7,
+            player_uuid: "00000000-0000-4000-8000-000000000001".into(),
+            handle: "alex.test".into(),
+            url: "https://auth.example/authorize?secret=one-time".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&authorize).unwrap(),
+            r#"{"PlayerSessionAuthorize":{"request_id":7,"player_uuid":"00000000-0000-4000-8000-000000000001","handle":"alex.test","url":"https://auth.example/authorize?secret=one-time"}}"#
+        );
+        for event in [
+            authorize,
+            Event::PlayerSessionStatus {
+                request_id: 7,
+                player_uuid: "00000000-0000-4000-8000-000000000001".into(),
+                player_name: "Alex".into(),
+                state: PlayerSessionState::LoggedIn {
+                    did: "did:plc:alex".into(),
+                    handle: "alex.test".into(),
+                },
+            },
+            Event::PlayerSessionFailed {
+                request_id: 7,
+                player_uuid: "00000000-0000-4000-8000-000000000001".into(),
+                message: "session failed".into(),
+            },
+            Event::PlayerPosted {
+                request_id: 9,
+                player_uuid: "00000000-0000-4000-8000-000000000001".into(),
+                uri: "at://did:plc:alex/app.bsky.feed.post/abc".into(),
+            },
+            Event::PlayerDataFetched {
+                request_id: 10,
+                player_uuid: "00000000-0000-4000-8000-000000000001".into(),
+                player_name: "Alex".into(),
+                version: 3,
+                aspects: vec![PlayerAspect {
+                    name: "inventory".into(),
+                    data: "AA==".into(),
+                }],
+            },
+            Event::PlayerSkinImage {
+                request_id: 11,
+                player_uuid: "00000000-0000-4000-8000-000000000001".into(),
+                did: "did:plc:alex".into(),
+                png_base64: "AA==".into(),
+                model: "slim".into(),
+            },
+            Event::PlayerStatus {
+                request_id: 12,
+                player_uuid: "00000000-0000-4000-8000-000000000001".into(),
+                text: "Captured player data".into(),
+            },
+        ] {
             let line = serde_json::to_string(&event).unwrap();
             assert!(!line.contains('\n'));
             let back: Event = serde_json::from_str(&line).unwrap();

@@ -1127,9 +1127,10 @@ pub async fn refresh(
 }
 
 /// Try to open the system browser at the authorize URL. Returns `false` when
-/// no browser could be launched; the authorize URL is always emitted as an
-/// `Event::OAuthAuthorize` first, so the user can open it manually — the same
-/// fallback Sequoia's CLI uses.
+/// no browser could be launched; the authorize URL is always emitted first
+/// (as `Event::OAuthAuthorize`, or as the player-scoped
+/// `Event::PlayerSessionAuthorize`), so the user can open it manually — the
+/// same fallback Sequoia's CLI uses.
 pub fn open_browser(url: &str) -> bool {
     #[cfg(target_os = "macos")]
     let (program, args): (&str, Vec<&str>) = ("open", vec![url]);
@@ -1143,6 +1144,14 @@ pub fn open_browser(url: &str) -> bool {
         .is_ok()
 }
 
+/// Where a per-player authorize URL must be delivered. It is a capability
+/// URL: only the requesting player's companion may receive it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorizeTarget {
+    pub request_id: u64,
+    pub player_uuid: String,
+}
+
 /// Inputs for one browser login flow (see [`run_login`]).
 pub struct LoginFlow<'a> {
     pub http: &'a reqwest::Client,
@@ -1154,6 +1163,9 @@ pub struct LoginFlow<'a> {
     /// Whether to try spawning the system browser at the authorize URL.
     pub launch_browser: bool,
     pub events: &'a std::sync::mpsc::Sender<crate::Event>,
+    /// When set, the authorize URL is emitted as a player-scoped event
+    /// instead of the broadcast `OAuthAuthorize` event.
+    pub authorize_target: Option<AuthorizeTarget>,
 }
 
 /// Run the whole browser flow: resolve + PAR, emit the authorize URL, wait for
@@ -1169,20 +1181,38 @@ pub async fn run_login(flow: LoginFlow<'_>) -> Result<OAuthLogin> {
         redirect_timeout,
         launch_browser,
         events,
+        authorize_target,
     } = flow;
     let mut authorization = start_authorization(http, resolver, handle, client_id, scope).await?;
     // The URL always goes out first, so it is visible even when no browser
-    // can be launched (headless game, missing xdg-open, …).
-    let _ = events.send(crate::Event::OAuthAuthorize {
-        url: authorization.authorize_url.clone(),
-    });
+    // can be launched (headless game, missing xdg-open, …). A per-player flow
+    // must never put the capability URL on the shared event stream.
+    match &authorize_target {
+        Some(target) => {
+            let _ = events.send(crate::Event::PlayerSessionAuthorize {
+                request_id: target.request_id,
+                player_uuid: target.player_uuid.clone(),
+                handle: handle.to_owned(),
+                url: authorization.authorize_url.clone(),
+            });
+        }
+        None => {
+            let _ = events.send(crate::Event::OAuthAuthorize {
+                url: authorization.authorize_url.clone(),
+            });
+        }
+    }
     if launch_browser && !open_browser(&authorization.authorize_url) {
-        let _ = events.send(crate::Event::Failed {
-            message: format!(
+        let message = if authorize_target.is_some() {
+            "could not open a browser automatically — use the link shown in your companion"
+                .to_owned()
+        } else {
+            format!(
                 "could not open a browser automatically — open this link manually: {}",
                 authorization.authorize_url
-            ),
-        });
+            )
+        };
+        let _ = events.send(crate::Event::Failed { message });
     }
     let code = wait_for_redirect(&mut authorization, redirect_timeout).await?;
     let tokens = exchange_code(http, &authorization, &code).await?;
