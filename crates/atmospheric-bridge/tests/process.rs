@@ -154,6 +154,64 @@ fn serves_commands_and_events_over_loopback_tcp_then_exits_on_shutdown() {
         json!({ "ServerAccount": { "state": "LoggedOut", "handle": null, "did": null } })
     );
 
+    // A client companion speaks the same externally tagged wire over plain
+    // TCP, without serde. No identity service is configured here, so the
+    // per-player status reply is a local failure, not a network login.
+    let player_command = r#"{"PlayerSessionStatus":{"request_id":7,"player_uuid":"00000000-0000-4000-8000-000000000001","player_name":"Alex"}}"#;
+    let (status, ack) = request(
+        address,
+        "POST",
+        "/command",
+        Some(token),
+        Some(player_command),
+    );
+    assert_eq!(status, 202, "{ack}");
+    let player_cursor = ack["cursor"].as_u64().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut after = player_cursor;
+    let player_event = loop {
+        assert!(Instant::now() < deadline, "no PlayerSessionStatus event");
+        let (status, page) = request(
+            address,
+            "GET",
+            &format!("/events?after={after}&wait_ms=1000"),
+            Some(token),
+            None,
+        );
+        assert_eq!(status, 200, "{page}");
+        let found = page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["event"].get("PlayerSessionStatus").is_some())
+            .cloned();
+        if let Some(entry) = found {
+            break entry["event"].clone();
+        }
+        after = page["next"].as_u64().unwrap();
+    };
+    let reply = &player_event["PlayerSessionStatus"];
+    assert_eq!(reply["request_id"], json!(7));
+    assert_eq!(
+        reply["player_uuid"],
+        json!("00000000-0000-4000-8000-000000000001")
+    );
+    assert_eq!(reply["player_name"], json!("Alex"));
+
+    // A capability-looking URL inside a command must never reach stderr.
+    let secret_url = "https://auth.example/authorize?secret=process-one-time";
+    let post_with_url = format!(
+        r#"{{"PlayerPostText":{{"request_id":8,"player_uuid":"00000000-0000-4000-8000-000000000001","player_name":"Alex","text":"{secret_url}"}}}}"#
+    );
+    let (status, _) = request(
+        address,
+        "POST",
+        "/command",
+        Some(token),
+        Some(&post_with_url),
+    );
+    assert_eq!(status, 202);
+
     // Shutdown is a supervisor signal, not a guest command.
     let (status, reply) = request(
         address,
@@ -194,6 +252,8 @@ fn serves_commands_and_events_over_loopback_tcp_then_exits_on_shutdown() {
         "{diagnostics}"
     );
     assert!(!diagnostics.contains(token), "{diagnostics}");
+    assert!(!diagnostics.contains(secret_url), "{diagnostics}");
+    assert!(!diagnostics.contains("process-one-time"), "{diagnostics}");
 }
 
 #[test]
