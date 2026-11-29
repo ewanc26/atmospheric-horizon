@@ -1,12 +1,13 @@
 # Pumpkin port plan and go/no-go gates
 
-**Status (29 November 2026): Gate 1 has passed in isolated staging with the live Pumpkin binary; Gate 2 losses have been accepted; the live world is running the integration observation-only.** The working build is a **server-side integration** on [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin). It is not v0.13.0 parity and must not be described as such. The plugin and bridge are installed and running in `/Volumes/Storage/Services/server/MC/Pumpkin-data`, but the join gate, chat mirror and digest stay off until real worker credentials are supplied, so no player is gated or published under placeholder credentials.
+**Status (29 November 2026): Gate 1 has passed in isolated staging with the live Pumpkin binary; the Gate 2 losses have been reversed with an optional Fabric 26.3 client companion; the live world is still running the earlier server-only build observation-only.** The working build is a **server integration plus client companion** on [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin). It provides 1:1 feature surface coverage at build level, but it is not yet a live-playtest-certified parity release: live skin-cache replacement is a safe no-op in 26.3, authoritative whole-player restore remains server-side, and the companion has not been exercised in the live world. The plugin and bridge installed in `/Volumes/Storage/Services/server/MC/Pumpkin-data` are the earlier observation-only artifacts; the join gate, chat mirror and digest stay off until real worker credentials are supplied, so no player is gated or published under placeholder credentials.
 
 Evidence labels used below:
 
 - **[source]**: read from this repository, from the published `pumpkin-plugin-api` crate, or from Pumpkin's server source at tag [`0.2.2+26.3-26.60`](https://github.com/Pumpkin-MC/Pumpkin/tree/0.2.2%2B26.3-26.60). Not exercised at runtime.
 - **[research]**: carried over from the research report and notes.
 - **[validated]**: exercised on 29 November 2026 against the live Pumpkin binary `0.2.2+26.3-26.63` in an isolated staging world, with a loopback fake identity/AppView service standing in for Bluesky.
+- **[build-validated]**: compiled and self-tested locally, including the Fabric companion's pure protocol test, but not exercised in an in-world playtest.
 - **[unverified]**: an expectation that still needs a spike or real-account run.
 
 ## Background and sources
@@ -27,11 +28,11 @@ Primary external references: [Pumpkin plugin introduction](https://docs.pumpkinm
 
 ## Validation record (29 November 2026) [validated]
 
-The integrated worktree is `sesh/pumpkin-integration`. Governance waiver `0dde21f` and bridge hardening `c42c202` are committed; the plugin, build script, layout changes and this record are the remaining integration work. All checks below ran on the live Pumpkin binary at `/Volumes/Storage/Services/server/MC/Pumpkin/target/release/pumpkin` (`0.2.2+26.3-26.63`) in an isolated world on port `25569`, not in the live world. The published `pumpkin-plugin-api 0.2.1+26.3-26.51` WIT set was diffed byte-for-byte against that checkout's `crates/pumpkin-plugin-wit/v0.1`.
+The server-only integration worktree was `sesh/pumpkin-integration`. Governance waiver `0dde21f` and bridge hardening `c42c202` are committed; the additional client-companion protocol, plugin relay and Fabric module are being completed on `sesh/pumpkin-client-companion`. The staging checks below ran on the live Pumpkin binary at `/Volumes/Storage/Services/server/MC/Pumpkin/target/release/pumpkin` (`0.2.2+26.3-26.63`) in an isolated world on port `25569`, not in the live world. The published `pumpkin-plugin-api 0.2.1+26.3-26.51` WIT set was diffed byte-for-byte against that checkout's `crates/pumpkin-plugin-wit/v0.1`.
 
 **Transport decision:** option A, HTTP/1.1 over `wasi:sockets` with `std::net::TcpStream`. The plugin requests exactly `network.tcp.connect`, `network.loopback`, `fs.read.data` and `fs.write.data`. It does **not** request `http.outbound`; `waki`/`wasi:http` were removed. Revisiting option B requires an explicit owner acceptance of unrestricted egress. Every plugin socket wait is bounded (`connect_timeout_ms=1000`, `response_timeout_ms=5000` by default, event polls use `wait_ms=0`), and all player-visible work runs from scheduler tasks because interface 0.1 plugins share a sequential WASM store.
 
-**Build and static checks:** `cargo fmt --all -- --check`, `cargo test --locked --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, the plugin's own host tests (19 passed), plugin clippy with `-D warnings`, and `./scripts/build-pumpkin.sh` all succeeded. No ATProto credential, PDS URL or `http.outbound` string appears in the built `.wasm`; the plugin data folder contains only `config.json` with the bridge URL and bearer token.
+**Build and static checks:** `cargo fmt --all -- --check`, `cargo test --locked --workspace` (295 tests), `cargo clippy --locked --workspace --all-targets -- -D warnings`, the plugin's own host tests (28 passed), plugin clippy with `-D warnings`, `./scripts/build-pumpkin.sh`, the bridge tests (15 library, 12 HTTP, 3 process) and the Fabric `clean build` with its pure-Java `ProtocolSelfTest` all succeeded [validated for Rust/WASM; build-validated for Fabric]. No ATProto credential, PDS URL or `http.outbound` string appears in the built `.wasm`; the plugin data folder contains only `config.json` with the bridge URL and bearer token. The Fabric companion stores neither credentials nor the bridge URL/token.
 
 **Gate 1 results:**
 
@@ -44,13 +45,21 @@ The integrated worktree is `sesh/pumpkin-integration`. Governance waiver `0dde21
 - Recovery: restarting the worker changed the bridge instance from `7ba9-…` to `a37e-…`, replayed gate state, logged `atmospheric worker restarted; cached decisions were cleared`, and issued a fresh `request_id`. Hot-reloading the plugin also re-gated cleanly; no decision ID was reused.
 - No leakage: the capability token captured from `/atp link` was absent from server, bridge, fault-proxy and fake-service logs. Unlinked kick text is redacted plugin-side before it is cached. The only related fake-service log line is the route `POST /v1/browser/pairings`, never a generated URL or token.
 
-**Gate 2 decisions (owner acceptance, 29 November 2026):** accepted losses are screenshots, keybinds and the Mods menu, exact HUD placement, in-game skin reload/application, full player-NBT restore, and a private account per player. Git pull and rebase merge remain the release path; this work has not been pushed, merged or published as v0.13.0 parity.
+**Gate 2 decisions (owner direction, 29 November 2026):** the accepted losses were reversed by authorising a Fabric client companion and additive per-player ATProto sessions. Screenshots, keybinds, a companion screen, bottom-left HUD status and private per-player sessions are implemented at protocol/build level. Live skin-cache replacement remains a safe no-op, and authoritative whole-player restore remains server-side, so a live 1:1 claim still needs an in-world verification run. Git pull and rebase merge remain the release path; this work has not been pushed, merged or published.
 
 ### Live world install [validated]
 
 The final component and bridge were installed in `/Volumes/Storage/Services/server/MC/Pumpkin-data` and the server was restarted from `run.sh`, which now starts the bridge on `127.0.0.1:8788` before Pumpkin and stops it with the server. The live log shows `Loaded atmospheric (0.13.0)` and exactly `["network.tcp.connect", "network.loopback", "fs.read.data", "fs.write.data"]`. The bridge reports `{"ok":true,"worker":"running","version":"0.13.0"}`; `/state` reports `JoinGateState.enabled=false` and `Session=LoggedOut`. Unauthenticated `/state` returns `401` and a browser `Origin` returns `403`. No ATProto account, identity-service or admin secret is present in either config; the plugin config, worker config and bridge token are all mode 600. Pre-install `pumpkin.toml`, `run.sh` and `latest.log` were preserved alongside the install.
 
-Installed artifact checksums:
+Current branch build artifact checksums (companion work included; not installed live) [build-validated]:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `crates/atmospheric-pumpkin/target/wasm32-wasip2/release/atmospheric_pumpkin.wasm` | `686c43fe5a30a41fee01d87a4af1a679d1fe0fb133a76cafcf86fef490e3d571` |
+| `target/release/atmospheric-bridge` | `abe88df15a50b96217e627461ff21cb230db6b2163003cad6f8034a8a10c31e8` |
+| `fabric/build/libs/atmospheric-horizon-companion-0.1.0.jar` | `a99ed8588cb9ef383f5c2f61ae0af708cebab62576b4a6012148e84bb529e065` |
+
+Installed artifact checksums (unchanged observation-only build) [validated]:
 
 | File | SHA-256 |
 | --- | --- |
@@ -75,6 +84,13 @@ Source reading changed several assumptions. Where this table and the research di
 ## Staged pivot architecture
 
 ```text
+Fabric companion (client-only, no credentials, bridge URL or token)
+┌──────────────────────────────────────┐
+│ keybinds, F9 session screen, HUD,     │   chunked JSON on atmospheric:play;
+│ screenshot capture, media transport  │   authorization URLs stay in memory
+└──────────────────┬───────────────────┘
+                   │ Minecraft custom payload, relayed by the server plugin
+
 Pumpkin server (GPL-3.0 process)
 ┌──────────────────────────────────────┐
 │ Atmospheric plugin (WASM component)  │   thin adapter: events and commands in,
@@ -94,9 +110,10 @@ Pumpkin server (GPL-3.0 process)
 
 ### What "unchanged" means
 
-- `Command` and `Event` in `crates/atmospheric`, the worker's behaviour, its stored files and the lexicons stay as they are.
-- `crates/atmospheric-server`, its routes and its data stay as they are.
-- The transport is **additive**: a bridge crate (`atmospheric-bridge` on the transport branch) that drives `worker::spawn`. The stdio sidecar keeps working, so the Horizon build is unaffected.
+- Existing `Command` and `Event` variants, worker behaviour, stored files and lexicons keep their wire shapes and meaning. Per-player sessions add new variants and `player-sessions.json` **additively**; no old command or event was repurposed.
+- `crates/atmospheric-server`, its routes and its data stay as they are. UUID-to-DID resolution still goes through the configured identity service, and client-supplied DIDs are never trusted.
+- The transport is **additive**: a bridge crate (`atmospheric-bridge`) drives `worker::spawn`. The stdio sidecar keeps working, so the Horizon build is unaffected.
+- The Fabric companion is client-only. It holds a handle and pending authorization URL in memory, but no ATProto credentials, no bridge URL and no bridge token.
 - A requirement that can only be met by changing the enums or the worker is a scope change. Raise it, rather than slipping it into an adapter branch. Known candidates are listed under [Open risks](#open-risks-for-implementation).
 
 ### Transport requirements
@@ -195,18 +212,18 @@ API names are from the `pumpkin:plugin@0.1.0` interface in the pinned crate. Pre
 | Browser skin upload (M64) | Command; per-player message | All (publishes to the player's own repo) | Good. Publishing only; see in-game application below | 3 |
 | Labeler service, lexicons, Operator's Warrant, Continuity Watchman, Ledger of Decisions | None | Sidecar | Unchanged. Nothing in the game calls the continuity or ledger routes today | Already works |
 
-### Not covered server-side
+### Previously uncovered server-side, now client-assisted
 
-| v0.13.0 capability or roadmap item | Why | Only route |
+| v0.13.0 capability or roadmap item | Server-only limitation | Companion route and residual caveat |
 | --- | --- | --- |
-| **Not covered server-side:** F2 screenshot posting, manual and automatic (M3, #182, #183) | No server event for a client's screenshot or its files | Client companion |
-| **Not covered server-side:** keybinds (post location, screenshot, snapshot) and rebinding | No keybind capture API | Commands, or client companion |
-| **Not covered server-side:** bottom-left HUD status box | No HUD drawing API | Actionbar, tab list or dialog substitute; exact placement needs a client |
-| **Not covered server-side:** Options > Mods menu entry | Client UI | Client companion |
-| **Not covered server-side:** in-game skin reload or application ([#113](https://github.com/ewanc26/atmospheric-horizon/issues/113)) | `set-skin` "only updates the fields, it doesn't reload the skin" | Unknown; would need testing and probably host support |
-| **Not covered server-side:** full player-NBT restore | No whole-player compound setter | Host support |
-| **Not covered server-side:** local image paths for posts, avatar, banner and skin from a player's machine | The path would refer to the worker host, and the bridge refuses path commands | Browser upload (skin exists; others would be new) |
-| **Not covered server-side:** a private account per player for posting and social writes | One worker account | New design and worker changes |
+| F2 screenshot posting, manual and automatic (M3, #182, #183) | No server event for a client's screenshot or its files | `V` captures the latest vanilla screenshot and sends PNG bytes via `post.screenshot`; no filesystem path is sent. In-world capture needs a playtest |
+| Keybinds (post location, screenshot, snapshot) and rebinding | No keybind capture API | Fabric registers `G`, `V`, `B`, `H` and `F9` in the companion category; all are rebindable in vanilla Controls |
+| Bottom-left HUD status box | No HUD drawing API | `HudElementRegistry.addLast` draws a three-line, 8-second status stack at bottom-left [build-validated] |
+| Options > Mods menu entry | Client UI | `F9` opens a companion session screen; it is not a literal Options > Mods entry |
+| In-game skin reload/application ([#113](https://github.com/ewanc26/atmospheric-horizon/issues/113)) | `set-skin` "only updates the fields, it doesn't reload the skin" | `skin.image` validates PNG bytes and model, but live skin-cache replacement is a safe no-op in 26.3; this is the remaining fidelity gap |
+| Full player-NBT restore | No whole-player compound setter | `playerdata.restore` reports version and aspect count locally; authoritative restore remains server-side and is not yet full parity |
+| Local image paths for posts, avatar, banner and skin from a player's machine | The path would refer to the worker host, and the bridge refuses path commands | Companion screenshots are in-memory bytes; browser upload remains the route for other local images |
+| A private account per player for posting and social writes | One worker account | Additive worker `PlayerSession*` commands/events and `player-sessions.json`; UUID-to-DID resolution uses the identity service, and no credentials reach the client |
 
 ## Go/no-go gates
 
@@ -237,19 +254,19 @@ So: register no tick events, drive polling from scheduler tasks, give every brid
 
 A decision by the repository owner, not an engineering test. It may run alongside the spike but must be recorded before stage 3 starts.
 
-| Question | Options | Decision |
+| Question | Original acceptance | Reversed decision (29 Nov 2026) |
 | --- | --- | --- |
-| Screenshot posting | Accept loss / fund client companion | **Accept loss** (29 Nov 2026) |
-| Keybinds and Mods menu | Accept commands / fund client companion | **Accept commands** |
-| Exact HUD placement | Accept actionbar substitute / fund client companion | **Accept actionbar substitute** |
-| In-game skin application | Accept publish-only / wait for host support / fund work | **Accept publish-only** |
-| Full NBT restore and aspect sync | Drop / defer / fund | **Drop from server-side MVP** |
-| One operator account instead of per-player accounts | Accept / fund worker redesign | **Accept one operator account** |
+| Screenshot posting | Accept loss | **Fund Fabric companion**: `post.screenshot` sends PNG bytes from the client [build-validated] |
+| Keybinds and companion menu | Accept commands | **Fund Fabric companion**: rebindable `G`/`V`/`B`/`H`/`F9` and an F9 session screen [build-validated] |
+| Exact HUD placement | Accept actionbar substitute | **Fund Fabric companion**: bottom-left HUD element [build-validated] |
+| In-game skin application | Accept publish-only | **Fund worker + companion extension**: `skin.image` validates PNG/model; live cache apply remains a safe no-op in 26.3 |
+| Full NBT restore and aspect sync | Drop from server-side MVP | **Fund additive worker/companion protocol**: version/aspect reporting implemented; authoritative whole-player restore still needs host support |
+| One operator account instead of per-player accounts | Accept one operator account | **Fund worker redesign**: additive per-player sessions with identity-service UUID-to-DID resolution and `player-sessions.json` |
 
-Until every row is decided, describe the work as **server-side integration**, never as parity.
+A client-assisted 1:1 feature surface is now implemented at build level, but it is not a live-parity claim until the companion is playtested in-world and the two bounded gaps above are resolved or explicitly accepted again.
 
-- **Go:** the losses are accepted, or a client companion is funded with an owner and a scope.
-- **No-go:** media or HUD fidelity, or per-player writes, are required and not funded. Pause.
+- **Go:** build-validated client-assisted coverage is sufficient to proceed to an in-world validation run with real credentials.
+- **No-go:** full live skin reload or authoritative whole-player restore is required before that run; pause those items rather than implying they work.
 
 ## Pinning and compatibility policy
 
@@ -263,6 +280,8 @@ Pumpkin calls itself pre-release and its docs say the plugin API "may change at 
 | `pumpkin-plugin-api` | `0.2.1+26.3-26.51` (newest on crates.io on 28 November), checksum `20a6a0d01590c31f1c55082acac8d23e83b136b056bc44ce2aaff1b18094f5ed` |
 | Plugin interface | `pumpkin:plugin@0.1.0`; the crate's 46 WIT files were re-diffed byte-for-byte against the live binary checkout's `crates/pumpkin-plugin-wit/v0.1` [validated] |
 | Target | `wasm32-wasip2`, `crate-type = ["cdylib"]` |
+| Fabric companion | Minecraft `26.3`, Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Java release `25`, Loom `1.19-SNAPSHOT` [build-validated] |
+| Companion protocol | `atmospheric:play`, envelope version `1`; chunk `<= 28672` bytes, `<= 4096` chunks, message `<= 8 MiB`, assembly TTL `60 s` [build-validated] |
 
 The API crate version intentionally trails the server version: no `0.2.2` crate is published. The `0.2.1` API plus `0.2.2+26.3-26.63` binary pair loads [validated]. Record a checksum for the exact live binary before publishing release artifacts.
 
@@ -279,7 +298,7 @@ Rules:
 
 ## Build, test and install
 
-Branches: `sesh/worker-loopback-transport` (A) and `sesh/pumpkin-plugin-adapter` (B) were integrated into `sesh/pumpkin-integration`. All three branch differences from the 28 November plan are resolved: `waki`/`wasi:http` were removed in favour of option A, the plugin crate is excluded from the root workspace with its own lockfile, and this file is the only port plan.
+Branches: `sesh/worker-loopback-transport` (A) and `sesh/pumpkin-plugin-adapter` (B) were integrated into `sesh/pumpkin-integration`. The client-companion and per-player-session work continues on `sesh/pumpkin-client-companion`. All three branch differences from the 28 November plan are resolved: `waki`/`wasi:http` were removed in favour of option A, the plugin crate is excluded from the root workspace with its own lockfile, and this file is the only port plan.
 
 ### Repository baseline (both branches)
 
@@ -325,6 +344,31 @@ The plugin lives in `crates/atmospheric-pumpkin`, excluded from the root workspa
 The script selects the toolchain with `rustup show active-toolchain` and passes `RUSTC=$(rustup which rustc)` to avoid Homebrew's `cargo`/`rustc` shadowing the rustup shim. `./scripts/check-pumpkin.sh` runs the format, host test, host clippy, WASI clippy and component build checks with that same pinned toolchain [validated]; CI uses it in the `pumpkin-plugin` job. The root workspace gates remain `cargo fmt --all -- --check`, `cargo test --locked --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings` [validated].
 
 The plugin lockfile is committed. The generated component is about 986 KB and contains no ATProto credentials or PDS URLs.
+
+### C: Fabric client companion [build-validated]
+
+The optional companion lives in `fabric/`. It uses public Fabric APIs only, with no mixins, no HTTP client and no ATProto library. It sends and receives chunked JSON on `atmospheric:play`; the plugin reassembles it and relays it to the worker as additive `Player*` commands/events.
+
+```bash
+cd fabric
+export JAVA_HOME="$(/usr/libexec/java_home -v 27)"   # local machines with a global Java 17 pin
+./gradlew clean build --no-daemon -Dorg.gradle.java.home="$JAVA_HOME"
+# prints build/libs/atmospheric-horizon-companion-0.1.0.jar
+```
+
+CI uses Java 25 directly, so it does not need the local Java 27 override. `./gradlew build` runs the pure-Java `ProtocolSelfTest`, which checks envelope framing, chunk reassembly and the server-event parser. Copy the main jar to each client's `mods/` folder. The companion requires Minecraft `26.3`, Fabric Loader `>=0.20.1`, Fabric API and Java `>=25`.
+
+| Key | Action |
+| --- | --- |
+| `G` | Post current coordinates and dimension |
+| `V` | Capture and post the latest vanilla screenshot as PNG bytes |
+| `B` | Publish a player-data snapshot |
+| `H` | Request per-player session status |
+| `F9` | Toggle the session screen (login, status, logout, player data, authorization link) |
+
+All keys are registered in the `Atmospheric Horizon Companion` category and can be rebound in vanilla Controls. The F9 screen keeps only the entered handle and a pending authorization URL in memory. The URL is never logged, displayed, broadcast or stored; it is opened in the system browser or copied to that player's clipboard only when the matching button is pressed.
+
+The plugin relay enforces the same envelope limits as the client: header `ATMP` + version `1` + kind + u64 id + u16 totals/index/length, chunk payload `<= 28672` bytes, `<= 4096` chunks and `<= 8 MiB` per message. Bad framing, duplicates and oversize reset the assembly; incomplete assemblies expire after `60 s`. Worker writes still validate UUID-to-DID through the identity service, so a client cannot publish as another player by supplying a DID.
 
 ### Install into a throwaway server
 
@@ -372,11 +416,13 @@ Engineering guidance, **not legal advice**; no lawyer has reviewed it.
 | Component | Licence |
 | --- | --- |
 | `crates/atmospheric`, `crates/atmospheric-server`, this repository | AGPL-3.0-only |
+| `fabric/` client companion | AGPL-3.0-only |
 | Pumpkin server | GPL-3.0 |
 | `pumpkin-plugin-api`, `pumpkin-plugin-wit` | MIT OR Apache-2.0 |
 
 - Keep the AGPL protocol and service code in **separate processes** from the GPL server. The bridge links `atmospheric` and is AGPL-3.0-only.
 - The plugin does not depend on `atmospheric` or `atmospheric-server`. This keeps the boundary clear and avoids pulling `reqwest` and `tokio` networking into a WASM build.
+- The Fabric companion is a separate client artifact and declares AGPL-3.0-only in `fabric.mod.json`. It carries no ATProto credentials, bridge URL or token, so distributing it does not move the worker's secrets to clients.
 - The plugin's licence must be **declared explicitly** in its manifest. Code in this repository defaults to AGPL-3.0-only; keeping that is the simplest choice. Copying AGPL code into the plugin, including a shared wire-type crate, makes the distributed component AGPL-covered. A more permissive plugin licence is an owner decision and must be made before outside contributions arrive.
 - The permissive API licence covers the API only, not the plugin binary built with it. Ship the MIT/Apache notices and the corresponding source for each released `.wasm`.
 - GPLv3 and AGPLv3 each contain a section 13 permitting combination with the other. Whether a WASM plugin and its host form a combined work is not settled here.
@@ -404,6 +450,12 @@ Merge A first, then rebase B onto it. Follow `AGENTS.md`: atomic commits, linear
 - [x] Declare licences in every new manifest; `crates/atmospheric-pumpkin/Cargo.toml` declares `AGPL-3.0-only`, as the bridge and existing workspace crates do.
 - [x] Write operator install documentation from a real run, and replace the expected commands above.
 - [x] Run Gate 1 on the integrated result and record it here [validated].
+- [x] Add additive per-player `Command`/`Event` variants and worker session storage without changing existing wire shapes [validated].
+- [x] Relay `atmospheric:play` custom payloads through the WASM plugin with bounded reassembly and targeted event routing [validated].
+- [x] Build the Fabric 26.3 companion with keybinds, HUD, session screen, screenshot transport and pure protocol self-test [build-validated].
+- [x] Keep capability URLs out of companion logs, chat and HUD; the F9 screen opens or copies them only on explicit request [build-validated].
+- [x] Add CI and release artifacts for the companion jar and update the compatibility manifest [build-validated].
+- [ ] Run an in-world companion playtest with real per-player credentials before claiming live 1:1 parity.
 
 ## Open risks for implementation
 
@@ -420,6 +472,10 @@ Merge A first, then rebase B onto it. Follow `AGENTS.md`: atomic commits, linear
 | Server card advertises Horizon's revision | B | Do not publish cards; fix in a separate worker change |
 | Toolchain mismatch (1.95.0 vs Pumpkin's 1.97) | B | Confirm early |
 | Remote OAuth cannot complete | A, B | Document app password, or run login on the host |
+| Companion enables a client to claim another player's session | Worker, plugin | Resolve UUID-to-DID through the identity service only; never trust a client DID; keep bridge token off the client |
+| Chunked companion payloads exhaust the sequential WASM store | Plugin | Enforce 28 KiB chunks, 4096 chunks, 8 MiB messages, 60 s expiry; reassemble and enqueue only, then relay from scheduler tasks |
+| Capability URL leaks through companion UI or logs | Fabric, plugin, worker | Keep it in memory, send only to the requesting player UUID, never log/broadcast/display it; F9 opens or copies on request only |
+| Skin reload or whole-player restore is mistaken for full parity | Docs, release | Keep the safe no-op and server-side restore caveats in this file and the manifest until an in-world run validates them |
 
 ## When to pause or return to Horizon
 

@@ -285,6 +285,16 @@ host plugin ──POST /command──▶ ┌ atmospheric-bridge ─────�
                                └──────────────────────────────────────────┘
 ```
 
+**Client companion.** `fabric/` is an optional client-only artifact. The WASM
+plugin relays custom payloads on `atmospheric:play`; the client sends additive
+`Player*` commands (sessions, text, screenshots, snapshots, player data and
+skins) and receives targeted `Player*` events. Payloads use a version-1 binary
+envelope with chunking and bounded reassembly. The client keeps no ATProto
+credentials, bridge URL or bridge token: an authorization URL stays in memory
+and is only opened or copied when the requesting player presses the F9 button.
+The worker resolves UUID-to-DID through the identity service, so the client
+cannot choose another player's identity.
+
 **Why ack + cursor, not request/response.** Worker events carry no command
 correlation, several are unsolicited (startup session state, the notification
 timer, Colibri stream updates, OAuth completion), and one command can produce

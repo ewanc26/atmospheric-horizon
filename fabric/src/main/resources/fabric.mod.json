@@ -1,0 +1,23 @@
+{
+	"schemaVersion": 1,
+	"id": "atmospheric-horizon-companion",
+	"version": "${version}",
+	"name": "Atmospheric Horizon Companion",
+	"description": "Client companion for the Atmospheric Horizon Pumpkin bridge: keybinds, chat/screenshot posting, session UX and protocol transport.",
+	"authors": [
+		"ewanc26"
+	],
+	"license": "AGPL-3.0-only",
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"dev.ewanc26.atmospheric.companion.client.AtmosphericHorizonCompanion"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}
