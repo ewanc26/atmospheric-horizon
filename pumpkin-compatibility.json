@@ -1,8 +1,8 @@
 {
-  "schema": 1,
+  "schema": 2,
   "name": "atmospheric-pumpkin",
-  "scope": "server-side integration",
-  "parity_claim": "none",
+  "scope": "server integration plus optional Fabric client companion",
+  "parity_claim": "client-assisted 1:1 surface coverage at build level; live in-world verification is still pending",
   "validated_on": "2026-11-29",
   "pumpkin": {
     "reported_version": "0.2.2+26.3-26.63",
@@ -32,18 +32,80 @@
       "fs.write.data"
     ],
     "forbidden_permissions": ["http.outbound", "network.outbound"],
-    "artifact_sha256": "6f183a41d52984efe4d5acbf416e6f4acdd661d96b983288ad1ca6fa8ae01bbe"
+    "artifact_sha256": "686c43fe5a30a41fee01d87a4af1a679d1fe0fb133a76cafcf86fef490e3d571"
   },
   "bridge": {
     "crate": "crates/atmospheric-bridge",
-    "artifact_sha256": "35f91e46c1d90c64492dd418a7ac82e6f22485b640db394023cb913faa4a08c4",
+    "artifact_sha256": "abe88df15a50b96217e627461ff21cb230db6b2163003cad6f8034a8a10c31e8",
     "listen_address": "127.0.0.1:8788",
     "authentication": "required bearer token"
   },
+  "companion": {
+    "directory": "fabric",
+    "mod_id": "atmospheric-horizon-companion",
+    "version": "0.1.0",
+    "minecraft": "26.3",
+    "loader": "0.20.1",
+    "fabric_api": "0.167.0+26.3",
+    "java": "25",
+    "artifact_sha256": "a99ed8588cb9ef383f5c2f61ae0af708cebab62576b4a6012148e84bb529e065",
+    "stores_credentials": false,
+    "stores_bridge_url_or_token": false,
+    "capabilities": [
+      "screenshot.post",
+      "keybinds",
+      "bottom_left_hud",
+      "session_screen",
+      "per_player_session"
+    ]
+  },
+  "companion_protocol": {
+    "channel": "atmospheric:play",
+    "version": 1,
+    "client_commands": [
+      "session.start",
+      "session.status",
+      "session.logout",
+      "post.text",
+      "post.screenshot",
+      "snapshot.post",
+      "playerdata.fetch",
+      "skin.apply"
+    ],
+    "server_events": [
+      "status",
+      "session.authorize",
+      "session.ready",
+      "session.failed",
+      "posted",
+      "playerdata.restore",
+      "skin.image"
+    ],
+    "limits": {
+      "chunk_bytes": 28672,
+      "total_chunks": 4096,
+      "message_bytes": 8388608,
+      "assembly_ttl_seconds": 60
+    }
+  },
   "gates": {
     "gate1_passed": true,
-    "gate2_losses_accepted": true,
+    "gate2_losses_accepted": false,
+    "gate2_client_companion_built": true,
+    "gate2_runtime_playtest_completed": false,
     "live_world_mode": "observation-only",
     "real_credentials_configured": false
-  }
+  },
+  "live_install": {
+    "mode": "observation-only",
+    "plugin_sha256": "6f183a41d52984efe4d5acbf416e6f4acdd661d96b983288ad1ca6fa8ae01bbe",
+    "bridge_sha256": "35f91e46c1d90c64492dd418a7ac82e6f22485b640db394023cb913faa4a08c4",
+    "companion_installed": false,
+    "player_visible_atproto_probe": false
+  },
+  "remaining_caveats": [
+    "live skin-cache replacement is a safe no-op in 26.3; PNG receipt is validated and reported",
+    "authoritative whole-player NBT restore remains server-side; the companion reports version and aspect count",
+    "no in-world playtest has exercised the companion against the live Pumpkin deployment"
+  ]
 }
