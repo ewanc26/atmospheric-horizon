@@ -14,6 +14,7 @@ pub mod colibri;
 pub mod decision;
 pub mod deed;
 pub mod poll;
+pub mod relay;
 mod rpg;
 mod social;
 pub mod standin;
@@ -558,6 +559,12 @@ pub enum Event {
     /// game side disconnects each. Nothing is sent when the sweep is clean or
     /// the list read failed, so a transient failure never kicks anyone.
     JoinGateKicks { players: Vec<SweepPlayer> },
+    /// The smoothed Relay Wind band for the latest completed one-minute window
+    /// (#184). Sent only when `relay_wind_enabled` is on; additive, so existing
+    /// events are unchanged.
+    RelayWind {
+        intensity: weather::intensity::Intensity,
+    },
     /// A player's chat history (M16): the DID (`subject`), the PDS it was
     /// read from (`via`), the total parseable record count, and the newest
     /// few messages (oldest first). Chat records carry no endorsement, so
@@ -1232,6 +1239,21 @@ mod tests {
                 automatic: true,
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn relay_wind_event_wire_shape() {
+        let event = Event::RelayWind {
+            intensity: weather::intensity::Intensity::Breeze,
+        };
+        let raw = serde_json::to_string(&event).unwrap();
+        assert_eq!(raw, r#"{"RelayWind":{"intensity":"breeze"}}"#);
+        assert!(matches!(
+            serde_json::from_str::<Event>(&raw),
+            Ok(Event::RelayWind {
+                intensity: weather::intensity::Intensity::Breeze
+            })
         ));
     }
 
