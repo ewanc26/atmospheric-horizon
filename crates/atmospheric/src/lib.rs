@@ -7,6 +7,7 @@
 //! performs network or disk I/O.
 
 mod account;
+pub mod almanac;
 mod base;
 mod card;
 pub mod colibri;
