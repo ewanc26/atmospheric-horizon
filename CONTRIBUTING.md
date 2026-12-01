@@ -1,8 +1,8 @@
 # Contributing to atmospheric-horizon
 
-AT Protocol (Bluesky) integration for [Horizon](https://playhorizon.dev), the Rust rewrite of Minecraft: Java Edition — post text and screenshots, reply and react, read notifications, and manage atpcraft-compatible server chat without leaving the game. Thanks for wanting to help!
+AT Protocol (Bluesky) integration for the [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) Minecraft server — post text and screenshots, reply and react, read notifications, and manage atpcraft-compatible server chat without leaving the game. Thanks for wanting to help!
 
-> Independent project; not affiliated with Mojang, Microsoft, Bluesky PBC, or the Horizon project. NOT AN OFFICIAL MINECRAFT PRODUCT.
+> Independent project; not affiliated with Mojang, Microsoft, Bluesky PBC, or the Pumpkin project. NOT AN OFFICIAL MINECRAFT PRODUCT.
 
 ## Getting started
 
