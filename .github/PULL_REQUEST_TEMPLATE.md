@@ -13,7 +13,7 @@
 - [ ] `cargo fmt --all --check` passes
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes
 - [ ] `cargo test --workspace --locked` passes
-- [ ] `mixins/atmospheric/runtime.rs` is still std-only; all network and disk I/O is in the worker
+- [ ] All network and disk I/O is in the worker (`crates/atmospheric`), and the Pumpkin plugin stays free of ATProto code
 - [ ] Any new endpoint, wire field or stored data updates `README.md` ("Network use") and `docs/ARCHITECTURE.md`
 - [ ] `CHANGELOG.md` and/or `AGENTS.md` updated where a player or contributor would notice
 - [ ] No secrets, credentials, binaries, exported Horizon sources or Minecraft assets are committed
