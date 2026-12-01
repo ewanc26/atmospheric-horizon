@@ -6,7 +6,7 @@ Guidance for AI coding agents working in **atmospheric-horizon**.
 
 - Language: Rust
 - Default branch: main
-- What: a native Horizon mod (`.hnmod`, via horizon-mixins) that bridges Horizon — the Rust rewrite of Minecraft: Java Edition — to AT Protocol / Bluesky
+- What: an AT Protocol / Bluesky integration for the [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) server (WASM plugin, loopback bridge and Fabric client companion). The Horizon native mod (`.hnmod`, via horizon-mixins) is **legacy and unsupported**: Horizon's source became unavailable, and its code is kept only until the retarget (#244) removes it. See `docs/PUMPKIN_PORT.md`.
 - Protocol layer: [ATrium](https://github.com/atrium-rs/atrium) (`atrium-api`, `atrium-xrpc-client`)
 
 ## Architecture rules

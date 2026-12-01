@@ -15,6 +15,8 @@ This is the successor to [jollywhoppers-socialsync](https://github.com/ewanc26/j
 
 ## Status
 
+> **Retarget in progress (#244):** the project's target is now the [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) server, through the WASM plugin, the loopback bridge and the Fabric client companion described below. The Horizon mod described in the rest of this section is **legacy and unsupported**, because Horizon's source became unavailable; it is kept only until the retarget removes it.
+
 **v0.13.0** (25 November 2026) is the current release. The mod is usable in-game today through the `atmospheric-worker` sidecar: the injected runtime is std-only, and every network or disk operation happens in the worker. Public reads work signed out; posting and record writes need an account on the configured PDS.
 
 A separate **Pumpkin server integration plus optional Fabric 26.3 client companion** has passed its isolated staging gates: a thin WASM client drives the unchanged worker through a loopback bridge, with no ATProto code or credentials in the plugin, and the companion restores screenshots, keybinds, HUD status, session UI and per-player accounts through additive custom payloads. It provides 1:1 feature surface coverage at build level, but live parity is not yet certified: in-game skin reload is a safe no-op in 26.3 and authoritative whole-player restore remains server-side. See [`docs/PUMPKIN_PORT.md`](docs/PUMPKIN_PORT.md) for the transport decision, validation results and install steps.
