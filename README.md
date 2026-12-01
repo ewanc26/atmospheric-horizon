@@ -68,9 +68,8 @@ The launcher supports third-party native mods and a trusted standalone dedicated
 
 Install the sidecar by hand until a registry entry and native server half are available:
 
-1. Download the archive for your OS from [Releases](https://github.com/ewanc26/atmospheric-horizon/releases) — `atmospheric-worker-vX.Y.Z-linux-x86_64.tar.gz`, `...-macos-aarch64.tar.gz` or `...-windows-x86_64.zip` — plus `atmospheric-horizon-mixins-vX.Y.Z.tar.gz` and `SHA256SUMS`. Check the hash.
+1. Download the archive for your OS from [Releases](https://github.com/ewanc26/atmospheric-horizon/releases) — `atmospheric-worker-vX.Y.Z-linux-x86_64.tar.gz`, `...-macos-aarch64.tar.gz` or `...-windows-x86_64.zip` — and `SHA256SUMS`. Check the hash.
 2. Put `atmospheric-worker` next to the game executable, or set `ATMOSPHERIC_WORKER_BIN` to its path.
-3. Stage `mixins/atmospheric/` and `compatibility.json` from the mixins bundle as described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 The sidecar keeps its files in `<game exe dir>/atmospheric-data/`; set `ATMOSPHERIC_DATA_DIR` to move that folder. (When Horizon spawns the worker through its native storage API, the folder is `horizon-mods/.horizon-mod-data/atmospheric/` instead.) When the game exits, the pipe closes and the worker exits with it. With no worker found, commands are no-ops and the HUD stays hidden.
 
@@ -530,9 +529,8 @@ No telemetry, no analytics, no endpoints beyond those listed above. The optional
 
 ## Layout
 
-Rust source follows `<scope>/[<subscope>/]<atom>.rs`: directories are scopes, files are single-word atoms, and `mod.rs` only declares a scope. `crates/atmospheric`, `crates/atmospheric-server`, `crates/atmospheric-bridge`, `crates/atmospheric-pumpkin` and the mixin helper scopes are complete. `scripts/check-layout.sh` enforces atom naming plus scope placement and `mod.rs` declarations in every Rust crate.
+Rust source follows `<scope>/[<subscope>/]<atom>.rs`: directories are scopes, files are single-word atoms, and `mod.rs` only declares a scope. `crates/atmospheric`, `crates/atmospheric-server`, `crates/atmospheric-bridge`, and `crates/atmospheric-pumpkin` are complete. `scripts/check-layout.sh` enforces atom naming plus scope placement and `mod.rs` declarations in every Rust crate.
 
-- `mixins/atmospheric/` — horizon-mixins declarations: the injected std-only `runtime.rs` (which also spawns and bridges the sidecar), its placeholder hook, `horizon-mixin.toml`, and helper atoms grouped into `colibri/`, `gate/` and `labeler/` scopes.
 - `crates/atmospheric/` — the protocol library, organised into `account/` (`identity`, `oauth`, `plc`, `session`), `base/` (`config`, `error`, `records`, `signing`, `tid`), `social/` (Bluesky reads, writes, digests, the M59 labeler declaration and the M61/M62 triggers), `colibri/` and `worker/`. It covers M8 OAuth, M11/M15 lists, M12 labels, M13 presence, M14 skins, M16 chats, M19 servers, M20/M23 social graphs, M21 interactions, M24 profiles, M36–M40 identity and M6/M9 atpcraft records, plus the `atmospheric-worker` bin and its end-to-end test (`tests/sidecar.rs`).
 - `crates/atmospheric-server/` — the optional HTTP identity service, organised into `api/`, `browser/`, `error/`, `labeler/`, `model/`, `oauth/`, `page/` and `store/` scopes: admin-auth router and handlers, link model and validation, atomically persisted store, browser OAuth, the M56–M58 label signing/log/query/stream layer, and integration tests.
 - `crates/atmospheric-bridge/` — the experimental loopback HTTP transport for the unchanged worker (Pumpkin port stage 1A), organised into `bridge/` (worker spawn and event pump), `http/` (router, host/bearer guard and one atom per route), `journal/` (the sequence-numbered event buffer) and `listen/` (loopback-only addresses and the `Host` allowlist), plus router and binary tests.
@@ -540,7 +538,6 @@ Rust source follows `<scope>/[<subscope>/]<atom>.rs`: directories are scopes, fi
 - `fabric/` — the optional client-only Fabric 26.3 companion: shared protocol atoms plus client keybinds, HUD, session screen, screenshot capture and network transport. It stores no credentials and is built with Gradle on Java 25+.
 - `docker/` — the server image, compose file and end-to-end Docker test.
 - `oauth-client-metadata.json` — the OAuth client metadata document to host when an authorization server does not support the loopback client ([#21](https://github.com/ewanc26/atmospheric-horizon/issues/21)).
-- `compatibility.json` — the pinned Horizon and horizon-mixins revisions the bundle is built against.
 - `CHANGELOG.md` — release notes and the release process.
 - `docs/ARCHITECTURE.md` — how the layers connect, for reviewers and contributors.
 

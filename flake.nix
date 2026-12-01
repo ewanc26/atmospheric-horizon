@@ -2,8 +2,7 @@
 #
 # The Rust toolchain is pinned by rust-toolchain.toml and expected to come
 # from the user's environment (rustup) rather than nixpkgs; python3 and
-# minisign are provided for the horizon-mixins staging scripts and release
-# signing.
+# minisign are provided for release signing.
 
 {
   description = "atmospheric-horizon — AT Protocol integration for Horizon (Minecraft in Rust)";

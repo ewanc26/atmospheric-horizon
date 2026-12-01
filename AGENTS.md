@@ -11,13 +11,11 @@ Guidance for AI coding agents working in **atmospheric-horizon**.
 
 ## Architecture rules
 
-- Two layers, one boundary:
-  - `mixins/atmospheric/runtime.rs` — the injected module (`crate::game::atmospheric`) **and** the standalone Cargo library of the root package. It must stay **std-only**: no external crates, no game imports. It owns the command/event channels only.
+- One boundary, one worker:
   - `crates/atmospheric` — all AT Protocol logic, builds and tests without a game. The worker thread (`worker/service.rs`) is the **only** place that performs AT Protocol network or disk I/O. Host transports for its channels — the stdio `atmospheric-worker` binary and the loopback-only `crates/atmospheric-bridge` HTTP listener — only move the same Command/Event JSON and perform no AT Protocol or disk I/O of their own. `crates/atmospheric-pumpkin` is a thin WASM client of that listener: it holds only the bridge URL and token, uses `wasi:sockets` with loopback permissions, and never requests `http.outbound`.
-- Rust modules follow `<scope>/[<subscope>/]<atom>.rs`: the directory names the domain scope, the final file name is a single-word atom, and `mod.rs` only declares the scope. `crates/atmospheric`, `crates/atmospheric-server` and the mixin helper scopes are migrated; keep new code in scopes rather than adding flat files or multi-word atoms. Entry points (`lib.rs`, `main.rs`) and the injected `runtime.rs` keep their required paths.
-- All AST changes to Horizon sources go through horizon-mixins plan/apply; never hand-edit generated hooks or injected copies, and never add string-based Rust source rewriting.
-- Keep this repository separate from Horizon and horizon-mixins. Only export committed pinned Horizon sources into ignored target trees; never modify the original checkout or player resources. Do not commit binaries, exported sources or Minecraft assets.
-- Read `compatibility.json` before editing; its pinned revisions are the only validated build targets.
+- Rust modules follow `<scope>/[<subscope>/]<atom>.rs`: the directory names the domain scope, the final file name is a single-word atom, and `mod.rs` only declares the scope. `crates/atmospheric`, `crates/atmospheric-server`, `crates/atmospheric-bridge` and `crates/atmospheric-pumpkin` are migrated; keep new code in scopes rather than adding flat files or multi-word atoms. Entry points (`lib.rs`, `main.rs`) keep their required paths.
+- The Horizon mixin tree and its horizon-mixins pipeline were removed in #244. Do not reintroduce them; Pumpkin is the only game target.
+- Do not commit binaries, exported sources or Minecraft assets.
 
 ## Working rules
 
@@ -51,7 +49,7 @@ cargo test --workspace --locked
 
 The dependency-free layout check and its isolated fixture test run in CI's `check` job. The check enforces single-word Rust filenames everywhere plus scope placement and `mod.rs` declarations in every Rust crate (`atmospheric`, `atmospheric-server`, `atmospheric-bridge` and `atmospheric-pumpkin`).
 
-Native staging against the pinned Horizon export (when the horizon-mixins tooling is set up locally):
+Pumpkin plugin build (requires the wasm32-wasip2 target):
 
 ```bash
 cargo fetch --locked
