@@ -1,11 +1,11 @@
-# flake.nix — Nix dev shell for atmospheric-horizon.
+# flake.nix — Nix dev shell for atmospheric-pumpkin.
 #
 # The Rust toolchain is pinned by rust-toolchain.toml and expected to come
 # from the user's environment (rustup) rather than nixpkgs; python3 and
 # minisign are provided for release signing.
 
 {
-  description = "atmospheric-horizon — AT Protocol integration for Horizon (Minecraft in Rust)";
+  description = "atmospheric-pumpkin — AT Protocol integration for the Pumpkin Minecraft server";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
 
@@ -24,7 +24,7 @@
             ];
 
             shellHook = ''
-              echo "atmospheric-horizon dev shell ready (python3 + minisign; bring your own rustup)"
+              echo "atmospheric-pumpkin dev shell ready (python3 + minisign; bring your own rustup)"
             '';
           };
         }

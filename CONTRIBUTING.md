@@ -1,4 +1,4 @@
-# Contributing to atmospheric-horizon
+# Contributing to atmospheric-pumpkin
 
 AT Protocol (Bluesky) integration for the [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) Minecraft server — post text and screenshots, reply and react, read notifications, and manage atpcraft-compatible server chat without leaving the game. Thanks for wanting to help!
 

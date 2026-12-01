@@ -1,4 +1,4 @@
-//! Pumpkin server plugin for atmospheric-horizon (port stage 1B).
+//! Pumpkin server plugin for atmospheric-pumpkin (port stage 1B).
 //!
 //! A thin adapter, built as a `wasm32-wasip2` component against
 //! `pumpkin-plugin-api` 0.2.1: it translates Pumpkin commands and events into

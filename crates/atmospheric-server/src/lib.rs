@@ -1,4 +1,4 @@
-//! Server-side player identity linking for atmospheric-horizon.
+//! Server-side player identity linking for atmospheric-pumpkin.
 //!
 //! This crate is deliberately separate from the game worker: it is an optional
 //! HTTP service that operators run on the Minecraft server. It maps canonical
