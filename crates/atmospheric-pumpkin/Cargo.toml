@@ -22,7 +22,7 @@ crate-type = ["rlib"]
 # pumpkin:plugin@0.1.0). Cargo ignores build metadata in requirements, so the
 # requirement is =0.2.1 and Cargo.lock records the full 0.2.1+26.3-26.51.
 # See docs/PUMPKIN_PORT.md before bumping.
-pumpkin-plugin-api = "=0.2.1"
+pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "eda69440e6369c5f8a05c3f69fc809c40dab93a6" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
