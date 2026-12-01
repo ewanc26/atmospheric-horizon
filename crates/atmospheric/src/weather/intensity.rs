@@ -15,6 +15,7 @@
 //! the count bound run `WindowActivity::validate` first.
 
 use super::activity::WindowActivity;
+use serde::{Deserialize, Serialize};
 
 /// Smallest score that reaches the `Breeze` band.
 pub const BREEZE_THRESHOLD: u64 = 20;
@@ -22,7 +23,8 @@ pub const BREEZE_THRESHOLD: u64 = 20;
 pub const GALE_THRESHOLD: u64 = 200;
 
 /// Weather band for one window, ordered from calmest to strongest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Intensity {
     Calm,
     Breeze,
