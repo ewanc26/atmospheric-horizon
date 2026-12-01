@@ -49,7 +49,7 @@ getrandom = "0.4"
 
 # ES256 (ECDSA P-256) keys and signatures for DPoP proofs in the OAuth flow
 # (M8). RustCrypto crates are MIT OR Apache-2.0 — AGPL-compatible, pure Rust.
-# Randomness comes from p256's own re-exported rand_core 0.9 `OsRng`.
+# Randomness comes from getrandom's SysRng, the same OS source as base/signing.rs.
 p256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa", "std"] }
 
 # K-256 (secp256k1) verification for AT Protocol commit signatures (#185).

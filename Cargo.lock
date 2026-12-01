@@ -104,6 +104,7 @@ dependencies = [
  "bs58",
  "form_urlencoded",
  "futures-util",
+ "getrandom 0.4.3",
  "http-body-util",
  "k256",
  "p256",

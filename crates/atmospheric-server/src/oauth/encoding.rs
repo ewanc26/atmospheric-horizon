@@ -25,9 +25,12 @@ pub(super) fn url_encode(text: &str) -> String {
 }
 
 pub(crate) fn random_token(bytes: usize) -> String {
-    use p256::elliptic_curve::rand_core::{OsRng, RngCore};
+    use getrandom::{
+        SysRng,
+        rand_core::{Rng, UnwrapErr},
+    };
     let mut buf = vec![0u8; bytes];
-    OsRng.fill_bytes(&mut buf);
+    UnwrapErr(SysRng).fill_bytes(&mut buf);
     b64url(&buf)
 }
 
