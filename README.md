@@ -7,15 +7,15 @@
 
 # atmospheric-horizon
 
-AT Protocol integration for [Horizon](https://playhorizon.dev), the Rust rewrite of Minecraft: Java Edition — post text and screenshots to Bluesky, Spark or Grain, reply and react, and read notifications, profiles and public graph data without leaving the game.
+AT Protocol integration for [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin), the Rust Minecraft: Java Edition server — post text and screenshots to Bluesky, Spark or Grain, reply and react, and read notifications, profiles and public graph data without leaving the game.
 
-> Independent project; not affiliated with Mojang, Microsoft, Bluesky PBC, or the Horizon project. NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
+> Independent project; not affiliated with Mojang, Microsoft, Bluesky PBC, or the Pumpkin project. NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
-This is the successor to [jollywhoppers-socialsync](https://github.com/ewanc26/jollywhoppers-socialsync), the Paper plugin that linked Minecraft players to AT Protocol identities, rebuilt as a native Horizon mod. It also ports the feature set of [atpcraft](https://git.atforge.org/atforge/atpcraft/ATPcraft) client-side; its lexicons are reimplemented as data, and no code is copied because the upstream repo carries no licence. See [Roadmap](#roadmap).
+This is the successor to [jollywhoppers-socialsync](https://github.com/ewanc26/jollywhoppers-socialsync), the Paper plugin that linked Minecraft players to AT Protocol identities, rebuilt for Pumpkin as a WASM plugin with a loopback bridge. It also ports the feature set of [atpcraft](https://git.atforge.org/atforge/atpcraft/ATPcraft) client-side; its lexicons are reimplemented as data, and no code is copied because the upstream repo carries no licence. See [Roadmap](#roadmap).
 
 ## Status
 
-> **Retarget in progress (#244):** the project's target is now the [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) server, through the WASM plugin, the loopback bridge and the Fabric client companion described below. The Horizon mod described in the rest of this section is **legacy and unsupported**, because Horizon's source became unavailable; it is kept only until the retarget removes it.
+> **Pumpkin only (#244):** the project targets the [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) server through a WASM plugin, a loopback bridge and an optional Fabric client companion. The Horizon mod has been removed, because Horizon's source became unavailable. Feature descriptions below still use the older Horizon names for some commands and keys; the install, build and keybind sections are current.
 
 **v0.13.0** (25 November 2026) is the current release. The mod is usable in-game today through the `atmospheric-worker` sidecar: the injected runtime is std-only, and every network or disk operation happens in the worker. Public reads work signed out; posting and record writes need an account on the configured PDS.
 
@@ -23,7 +23,7 @@ A separate **Pumpkin server integration plus optional Fabric 26.3 client compani
 
 Shipped in v0.13.0: Ledger of Decisions — an experimental, default-off signed moderation ledger in the optional identity sidecar that records salted subject identifiers, signed reversals and expiries, and publicly verifiable decisions (#199), on top of v0.12.0's Continuity Watchman — an experimental, default-off DID continuity observer in the optional identity sidecar that tails the PLC export stream and re-resolves watched DIDs for PDS migrations, handle changes and key rotations (#190), on top of v0.11.0's Operator's Warrant — experimental DID-authenticated, short-lived scoped admin grants for the optional identity sidecar with signed audit receipts (#189), then v0.10.0's verified handle plaques — cryptographic handle verification from a fresh signed commit (#185), then v0.9.0's cosmetic Warrants — signed ranks from pinned issuer records (#192), v0.8.0's Counting Stones — in-game polls with signed Merkle-root tallies and private voter receipts (#193), v0.7.0's configurable Bluesky/Spark/Grain image posts (#183), v0.6.0's achievement announcements and automatic F2 screenshot posting (#181/#182), v0.5.0's automatic player-data sync, liveness-checked server cards and current-major crypto dependencies with unchanged wire formats, itself everything in v0.4.0 — itself everything in v0.3.1 (OAuth and app-password login, text and screenshot posts, notifications, atpcraft-compatible chat, signed snapshots and skins, a server profile, record/label/presence/chat/profile reads, social-graph reads and writes, reply/like/repost, a separate server account, the Colibri bridge, the server-side identity service with in-game and browser linking, and the online whitelist sweep) plus generic record browsing, linked-player names, hosted lexicons, proactive token refresh and automatic server-profile publish, a list-member cache, configurable OAuth scope, grants and browser-link lifetime, a complete labeler, player-data aspect capture and RPG item discovery, browser skin upload, and profile editing with avatar and banner uploads (M23–M66).
 
-Not yet: launcher registry submission, which is no longer blocked by upstream — current Horizon supports third-party native mods and a trusted native server export, per ADR-002 ([#209](https://github.com/ewanc26/atmospheric-horizon/issues/209)); the native server half that uses that export for server-DID egress; full core-NBT restore, which needs a complete round-trip player-compound setter the pinned Horizon native API does not expose; in-game skin application, which needs a texture-signing/relay helper the pinned Horizon native API does not expose ([#113](https://github.com/ewanc26/atmospheric-horizon/issues/113)). The separate server account (M25), the Colibri bridge (M26–M34), the shared UUID-to-DID map (M35–M42), the labeler (M56–M62) and the profile/identity services (M63–M66) are the foundations those milestones build on.
+Not yet: a live-world playtest of the Pumpkin build (the isolated staging gates have passed); full core-NBT restore, which stays server-side; in-game skin application, which is a safe no-op on Minecraft 26.3 ([#113](https://github.com/ewanc26/atmospheric-horizon/issues/113)). The separate server account (M25), the Colibri bridge (M26–M34), the shared UUID-to-DID map (M35–M42), the labeler (M56–M62) and the profile/identity services (M63–M66) are the foundations those milestones build on.
 
 ## Features
 
@@ -64,14 +64,13 @@ Not yet: launcher registry submission, which is no longer blocked by upstream �
 
 ## Install
 
-The launcher supports third-party native mods and a trusted standalone dedicated-server export (ADR-002, [#209](https://github.com/ewanc26/atmospheric-horizon/issues/209)); native mods are built against the pinned revisions in `compatibility.json`. This mod is not yet in the [horizon-mods registry](https://playhorizon.dev/mods), and the native server half that would use the server export is still future work, so the shipped build uses the worker sidecar below.
+Three parts, from the [Pumpkin plugin guide](docs/PUMPKIN_PORT.md#b-pumpkin-plugin):
 
-Install the sidecar by hand until a registry entry and native server half are available:
+1. **Server plugin.** Build `atmospheric_pumpkin.wasm` with `./scripts/build-pumpkin.sh` (or download it from [Releases](https://github.com/ewanc26/atmospheric-horizon/releases)) and copy it to the server's `plugins/` folder. Pre-approve only `network.tcp.connect`, `network.loopback`, `fs.read.data` and `fs.write.data`.
+2. **Bridge.** Run `atmospheric-bridge` (from [Releases](https://github.com/ewanc26/atmospheric-horizon/releases) or built with `cargo build --release -p atmospheric-bridge`) on the server host, bound to `127.0.0.1`, with `ATMOSPHERIC_BRIDGE_TOKEN` set. The plugin's `config.json` holds the same token. The bridge is the only process that talks to the AT Protocol.
+3. **Client companion (optional).** Copy the Fabric companion jar to each player's `mods/` folder for screenshots, keybinds and the session screen. It needs Minecraft 26.3, Fabric Loader 0.20.1+, Fabric API and Java 25+. It holds no credentials.
 
-1. Download the archive for your OS from [Releases](https://github.com/ewanc26/atmospheric-horizon/releases) — `atmospheric-worker-vX.Y.Z-linux-x86_64.tar.gz`, `...-macos-aarch64.tar.gz` or `...-windows-x86_64.zip` — and `SHA256SUMS`. Check the hash.
-2. Put `atmospheric-worker` next to the game executable, or set `ATMOSPHERIC_WORKER_BIN` to its path.
-
-The sidecar keeps its files in `<game exe dir>/atmospheric-data/`; set `ATMOSPHERIC_DATA_DIR` to move that folder. (When Horizon spawns the worker through its native storage API, the folder is `horizon-mods/.horizon-mod-data/atmospheric/` instead.) When the game exits, the pipe closes and the worker exits with it. With no worker found, commands are no-ops and the HUD stays hidden.
+The worker's files live in the bridge's `--data-dir`. Nothing is written to a world save. Set `join_gate` only after the worker has real credentials; see the plugin guide for the safe starting config.
 
 ## Build
 
@@ -80,26 +79,30 @@ git clone https://github.com/ewanc26/atmospheric-horizon.git
 cd atmospheric-horizon
 cargo fetch --locked
 cargo test --workspace --locked
-cargo build --release -p atmospheric --bin atmospheric-worker
-cargo build --release -p atmospheric-server
-cargo build --release -p atmospheric-bridge   # optional loopback HTTP transport (experimental)
+./scripts/build-pumpkin.sh                    # prints the plugin .wasm path
+cargo build --release -p atmospheric-bridge   # loopback bridge
+cargo build --release -p atmospheric-server   # optional identity service
 ```
 
-Copy `target/release/atmospheric-worker` next to the game executable. The optional `atmospheric-server` binary is not installed with the game: run it on the Minecraft server host or in Docker as described below. [CONTRIBUTING.md](CONTRIBUTING.md) lists the fmt, clippy and test gates; [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) covers staging the mixins bundle.
+The Fabric companion builds with Gradle from `fabric/` (`./gradlew clean build`, Java 25+). [CONTRIBUTING.md](CONTRIBUTING.md) lists the fmt, clippy and test gates; [docs/PUMPKIN_PORT.md](docs/PUMPKIN_PORT.md) has the full plugin and companion build steps.
 
 ## Usage
 
-### Keybinds
+### Keybinds (Fabric companion)
 
 | Key | Action |
 | --- | --- |
-| `B` | Post your current position |
-| `V` | Post the latest screenshot from `screenshots/` to the configured `image_post_target` (always manual; see `post_screenshots` to auto-post every F2 shot) |
-| `C` | Publish a player-state snapshot |
+| `G` | Post current coordinates and dimension |
+| `V` | Capture and post the latest screenshot as PNG bytes |
+| `B` | Publish a player-data snapshot |
+| `H` | Request per-player session status |
+| `F9` | Toggle the session screen (login, status, logout, player data, authorization link) |
+
+Keys sit in the `Atmospheric Horizon Companion` category and can be rebound in Controls. Without the companion, every command below still works from chat.
 
 ### Commands
 
-All commands are under `/atmospheric`:
+All commands are under `/atp` (alias `/atmospheric`):
 
 | Command | What it does |
 | --- | --- |
@@ -487,7 +490,7 @@ All of these are unauthenticated, and the query carries only the subject's DID o
 
 ### Stored on disk
 
-Everything lives in the worker's own data folder — never in a world save. In sidecar mode that is `<game exe dir>/atmospheric-data/`; under Horizon's native storage API it is `horizon-mods/.horizon-mod-data/atmospheric/`.
+Everything lives in the worker's own data folder — never in a world save. That is the bridge's `--data-dir` (or `ATMOSPHERIC_DATA_DIR`).
 
 - `config.json` holds the settings above, including the PDS URL, identifier, app password, poll interval, server-account token refresh interval, labeler declaration toggle, post flags and image-post target, chat server id, skin/cape paths and model, server-profile fields, game version, AppView URL, identity-service URL, its admin token for the M61/M62 labeler triggers, and trusted endorsement keys.
 - `signing-key.json` holds the Ed25519 seed for snapshot and skin endorsements, generated once.

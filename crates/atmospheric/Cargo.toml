@@ -5,7 +5,7 @@ version = "0.13.0"
 edition = "2024"
 rust-version = "1.95"
 license = "AGPL-3.0-only"
-description = "AT Protocol client logic for the atmospheric Horizon mod — builds and tests without a game"
+description = "AT Protocol client logic for the atmospheric Pumpkin integration — builds and tests without a game"
 
 [dependencies]
 # AT Protocol: generated lexicon types, the agent with session handling, and
