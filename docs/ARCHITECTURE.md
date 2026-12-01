@@ -1,7 +1,5 @@
 # Architecture
 
-> **Note (#244):** the project now targets Pumpkin. The horizon-mixins sections below (`mixins/atmospheric/`, the injected `runtime.rs`, the mixins bundle and `compatibility.json`) describe the removed legacy Horizon path and are kept as history only. The current architecture is the Pumpkin plugin, the loopback bridge and the shared worker; see [`PUMPKIN_PORT.md`](PUMPKIN_PORT.md).
-
 How atmospheric-pumpkin is put together, for reviewers, contributors, and coding agents. Start with `AGENTS.md` for the working rules.
 
 ## Architecture decision records
@@ -19,10 +17,9 @@ new Horizon `/api/v1` routes. The static `ATMOSPHERIC_SERVER_TOKEN` keeps
 working, unchanged, on every admin route: grants are a second, short-lived,
 scoped bearer credential, and static-token operations write no receipts.
 
-The layer is deliberately not in the sandboxed `.hmod`. The injected
-`mixins/atmospheric/runtime.rs` stays std-only and has no DID, HTTP-listener or
-audit code, and the WASI/sandbox side has no sockets to accept these
-connections. Under ADR-002 the future native server half and the client-native
+The layer is deliberately not in the sandboxed plugin. The Pumpkin plugin
+holds no DID, HTTP-listener or audit code, and its WASI side has no sockets to
+accept these connections. Under ADR-002 the future native server half and the client-native
 Route 2 verification path are untouched: no Horizon stable API change, no new
 hook and no change to the native export. The M17 sidecar remains the only
 process that hosts this surface today.
@@ -70,8 +67,8 @@ identity truth, so both the stream and all resolution honor
 `ATMOSPHERIC_SERVER_CONTINUITY_PLC_DIRECTORY` for mirrors. Watch/unwatch uses
 the existing link token (or static admin token) on this repository's `/v1`
 surface, not Horizon's `/api/v1`; reads are public because they expose only
-public PLC observations. The injected `runtime.rs`, game/worker JSON channel,
-join gate, label triggers and native export are untouched.
+public PLC observations. The game/worker JSON channel, join gate and label triggers
+are untouched.
 
 This PR is the sidecar observation foundation only. The rest of #190 — rebinding
 DID-keyed game state, retrying failed writes, inline notices to the migrating
@@ -172,22 +169,43 @@ documents for the three NSIDs at `/lexicons`), the in-game grant screen,
 per-server operator declaration/disallow, presence gating through the server
 `players`/`saved-data` APIs, and the #205 Clearing review screen.
 
-## The two client layers
+## The layers
 
 ```text
-┌──────────────────────────────┐   GameCommand channel   ┌──────────────────────────┐
-│ Horizon game thread          │ ───────────────────────▶ │ worker thread            │
-│ ┌────────────────────────┐   │                          │ tokio runtime            │
-│ │ mixins/atmospheric/    │   │◀─────────────────────── │ ATrium agent / reqwest   │
-│ │ runtime.rs (std-only)  │   │   ModEvent channel      │ ⇄ the PDS you configure   │
-│ │ hooks + channels       │   │                          │ <data dir>/config.json   │
-│ └────────────────────────┘   │                          │ (session, cursor in M3+) │
-└──────────────────────────────┘                          └──────────────────────────┘
+Fabric companion (optional, client-only)        Minecraft client
+  keybinds, HUD, session screen, screenshots      │ atmospheric:play (chunked JSON)
+                                                  ▼
+Pumpkin server process (GPL-3.0)
+┌─────────────────────────────────────────────┐
+│ atmospheric WASM plugin                     │   thin adapter: events and commands in,
+│ crates/atmospheric-pumpkin, no ATProto code │   messages and kicks out
+└──────────────────────┬──────────────────────┘
+                       │ HTTP on 127.0.0.1, bearer token, JSON Command / Event
+┌──────────────────────▼──────────────────────┐
+│ atmospheric-bridge (AGPL-3.0)               │   loopback HTTP transport
+│ crates/atmospheric-bridge                   │
+└──────────────────────┬──────────────────────┘
+                       │ in-process worker::spawn
+┌──────────────────────▼──────────────────────┐
+│ worker thread (crates/atmospheric)          │   the only place with network or disk I/O:
+│ tokio runtime, ATrium agent, reqwest        │   PDS, AppView, PLC, labeler, Colibri,
+│ <data dir>/config.json, sessions, keys      │   identity service
+└──────────────────────┬──────────────────────┘
+                       │ configured server_api_url (optional)
+┌──────────────────────▼──────────────────────┐
+│ atmospheric-server (optional, AGPL-3.0)     │   player UUID-to-DID identity service
+└─────────────────────────────────────────────┘
 ```
 
-The optional `atmospheric-server` binary is not in this diagram: it is a separate HTTP process run by the Minecraft server operator, with no game imports. It owns the shared player UUID-to-DID map described under M35 below; browser linking adds the outbound OAuth requests described under M39, and M46 publishes the public `at.atpcraft.*` lexicons.
+- **The Pumpkin plugin** holds only the bridge URL and bearer token. It requests `network.tcp.connect`, `network.loopback`, `fs.read.data` and `fs.write.data`, and never `http.outbound`. It does all player-visible work from scheduler tasks, because interface 0.1 plugins share one sequential WASM store.
+- **The bridge** carries the worker's `Command`/`Event` JSON over loopback HTTP. It makes no AT Protocol or disk I/O of its own. Its routes, `Host` and `Origin` guards and command denylist are described under "Stage 1A" below.
+- **The worker** is the only place that performs network or disk I/O. The stdio `atmospheric-worker` binary runs the same worker for any host that can own a child's stdin and stdout.
+- **The Fabric companion** is client-only. It holds no credentials, no bridge URL and no token. It exchanges chunked JSON with the plugin on `atmospheric:play`.
+- **`atmospheric-server`** is the optional identity service run by the server operator. It has no game imports. It owns the shared UUID-to-DID map (M35), browser linking (M39) and the labeler and ledger routes.
 
-The experimental `atmospheric-bridge` binary is not in this diagram either: it replaces the game-side pipe for hosts that cannot own a child's stdio (stage 1A of the Pumpkin port) and carries the same channel pair over loopback HTTP. See "Stage 1A: the loopback HTTP transport" below.
+## The Horizon layer (removed)
+
+The earlier design had an injected std-only `mixins/atmospheric/runtime.rs` inside the Horizon game and a root library that compiled it. Horizon's source became unavailable, and the mixin tree, the root library, `horizon-mixin.toml` and the mixins release bundle were removed in #244. The milestone sections below that mention `runtime.rs`, the `tick` or `command` hooks, or `mixins/atmospheric/` describe that removed path and are kept as history.
 
 ## Source layout
 
@@ -199,45 +217,7 @@ All Rust source follows `<scope>/[<subscope>/]<atom>.rs`: the directory names th
 
 `crates/atmospheric-bridge` follows it too: `bridge/worker.rs` spawns the worker and pumps its events, `http/` holds the `router`, `guard`, `reply` and one atom per route (`command`, `events`, `health`), `journal/buffer.rs` the sequence-numbered event buffer, and `listen/address.rs` the loopback-only listen check and `Host` allowlist.
 
-The mixin helpers now follow the same rule: `colibri/` holds `join`, `leave` and `notice`; `gate/` holds `login`; the remaining helpers are single-word atoms at the mixin scope root.
-
-Entry points (`lib.rs`, `main.rs`), the injected `runtime.rs` and the Cargo target files keep their required paths.
-
-### The injected module: `mixins/atmospheric/runtime.rs`
-
-This exact source is injected by horizon-mixins into the game as
-`crate::game::atmospheric`, and it is also the standalone Cargo library of the
-root package. Both builds must work, so it stays **std-only**: no external
-crates, no game imports. Its only job is channel plumbing:
-
-- `install()` creates the `GameCommand`/`ModEvent` channel pair in-process,
-  keeps the game side in statics, and hands the worker side to whoever spawns
-  the worker at startup (tests; a future `[[crate]]` glue).
-- `ensure_attached()` (M17, called from the `tick` helper) spawns the
-  `atmospheric-worker` sidecar binary found next to the game executable (or
-  via `ATMOSPHERIC_WORKER_BIN`) and bridges the channel pair to the child's
-  stdio — the shipped in-game attach path, see "M17" below.
-- Hook helpers push `GameCommand`s through the sender and never panic if
-  the worker is gone. The M38 login hook is the one bounded exception: it
-  waits for the worker's gate decision, because `player_login` is
-  synchronous. M2 hooks Horizon's named native hook points
-  (`native-hooks.json` at the pinned revision): `mods` (the Options > Mods
-  row and its keybind), `key` (the keybind posts the player's location),
-  `command` (`/atmospheric login`, `/atmospheric post <text>`), `tick`
-  (attaches the sidecar once, then drains events once per tick on the game
-  or server), `player_login` (M38's gate veto) and `hud` (draws the status
-  line in the bottom-left corner).
-- `drain_events()` is called once per tick to collect worker events, folding
-  each into the HUD status line (`status_line()`), bounded so the game
-  thread never stalls. It also caches the worker's M38 gate state and
-  decisions. Colibri message events are also queued for
-  `drain_colibri_chat()`, which the tick hook prints to native chat when a
-  window exists. M37's remote profile prompts use a separate queue and the
-  tick hook sends them with `native_tell`, so a server tick can prompt a
-  joining player without a window.
-- The server-side `broadcast_message`  injection (`colibri/notice.rs`) reads
-  the line's translation key and forwards only join/leave/death/advancement
-  lines to the worker, which writes them as the server account.
+Entry points (`lib.rs`, `main.rs`) and the Cargo target files keep their required paths. `crates/atmospheric-pumpkin` is excluded from the root workspace and keeps its own lockfile.
 
 ### The protocol library: `crates/atmospheric`
 
