@@ -33,6 +33,10 @@ the GitHub Release. See the release section of `docs/ARCHITECTURE.md`.
   doorkeeper daemon, DID key resolution, PDS publishing, lexicon hosting,
   the in-game grant screen and the review screen remain deferred.
 
+### Added
+
+- **Waymark records, core (#203).** The `club.atmospheric.waymark` record type with caps, an icon allowlist and coarse 128-block regions. Pure validation only; no exact coordinates, publishing or rendering yet.
+
 ### Changed
 
 - **Plugin moved to the Pumpkin v0.2 plugin API (#249, #252).** The WASM plugin now builds against the WIT v0.2 interface, pinned to the upstream commit for tag `0.2.2+26.3-26.60`, because no crates.io release carries it. It loads on that binary and on a 26.63 build from upstream source. Command registration keeps the library loaded at shutdown (#253).
