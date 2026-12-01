@@ -11,6 +11,7 @@ mod base;
 mod card;
 pub mod colibri;
 pub mod decision;
+pub mod deed;
 pub mod poll;
 mod rpg;
 mod social;

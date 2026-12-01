@@ -14,6 +14,7 @@ the GitHub Release. See the release section of `docs/ARCHITECTURE.md`.
 
 ### Added
 
+- **Deeds coarse record core (#187, pure data).** A new `atmospheric::deed` scope defines the `club.atmospheric.deed` record with validation: a 48-byte name without control characters, a coarse 128-block region (shared with waymarks), a plain-ASCII owner DID and a creation time. Records carry no exact position, and revocation is by deleting the record. Claim conflicts, publishing and network code are not yet implemented.
 - Experimental `atmospheric-bridge` crate and binary (Pumpkin port stage 1A): runs the unchanged worker and carries its Command/Event JSON over a loopback-only HTTP listener — `POST /command` (202 + event cursor), `GET /events` (non-destructive cursor read with optional long poll) and `GET /healthz` — with a `Host` allowlist, required JSON bodies and an optional `ATMOSPHERIC_BRIDGE_TOKEN` bearer token. The stdio `atmospheric-worker` is unchanged; the bridge is not yet packaged by the release workflow.
 - **Stand-In local-deny path (#206, protocol foundation; part of #206).** A new
   `atmospheric::standin` scope holds pure, deny-by-default authorization for

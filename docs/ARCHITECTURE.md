@@ -303,6 +303,10 @@ see "Manual check" below.
 
 `crates/atmospheric/src/waymark/` defines the `club.atmospheric.waymark` record. It is pure data and validation: no network, disk or game code yet. A record holds a name (48 bytes, no control characters), an icon from an allowlist, a world scope id (64 bytes, plain ASCII, required), a coarse 128-block region index, and a creation time. It has no field for an exact position, because an AT Protocol repo is publicly readable. Exact coordinates, friends-only visibility and in-world rendering are deferred until they have an encryption and display design. Nothing here is published yet, so the README network disclosure is unchanged.
 
+### Deeds: coarse land-claim records (#187, core)
+
+`crates/atmospheric/src/deed/` defines the `club.atmospheric.deed` record. It is pure data and validation: no network, disk, worker or game code. A record holds a name (48 bytes, no control characters), the coarse 128-block region it covers (the waymark `Region` type, reused), the owner's DID (non-empty, plain ASCII), and a creation time (64 bytes). It has no field for an exact position, because an AT Protocol repo is publicly readable. Revocation is by deleting the record, so there is no `revoked` field. Claim conflict resolution, worker publishing, block events and network code are later #187 slices. Nothing is published yet, so the README network disclosure is unchanged.
+
 ### Stage 1A: the loopback HTTP transport and Pumpkin client (`crates/atmospheric-bridge`, `crates/atmospheric-pumpkin`)
 
 The Pumpkin port replaces only the host-specific mixin layer. A Pumpkin WASM
