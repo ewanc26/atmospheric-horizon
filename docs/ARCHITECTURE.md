@@ -306,6 +306,9 @@ see "Manual check" below.
 ### Deeds: coarse land-claim records (#187, core)
 
 `crates/atmospheric/src/deed/` defines the `club.atmospheric.deed` record. It is pure data and validation: no network, disk, worker or game code. A record holds a name (48 bytes, no control characters), the coarse 128-block region it covers (the waymark `Region` type, reused), the owner's DID (non-empty, plain ASCII), and a creation time (64 bytes). It has no field for an exact position, because an AT Protocol repo is publicly readable. Revocation is by deleting the record, so there is no `revoked` field. Claim conflict resolution, worker publishing, block events and network code are later #187 slices. Nothing is published yet, so the README network disclosure is unchanged.
+### Almanac: event data and upcoming selection (#202, core)
+
+`crates/atmospheric/src/almanac/` holds the pure-data foundation for the in-world noticeboard. `event.rs` defines an event (title 96 bytes, no control characters; RFC 3339 UTC start and optional end, 64 bytes each; location 96 bytes; plain ASCII issuer DID) and validates lists of at most 512 events. Only `Z`-suffixed UTC timestamps are accepted, so no timezone parsing happens; they are reduced to fixed-width keys before comparison. `upcoming.rs` drops ended events, sorts by start and caps the result at 10, using a caller-supplied UTC `now`. Calendar fetching, the issuer allowlist, RSVP, lexicon NSID registration and the Pumpkin board are later slices. None of this touches the network or disk, so the README network disclosure is unchanged.
 
 ### Stage 1A: the loopback HTTP transport and Pumpkin client (`crates/atmospheric-bridge`, `crates/atmospheric-pumpkin`)
 
