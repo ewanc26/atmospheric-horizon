@@ -19,6 +19,7 @@ mod social;
 pub mod standin;
 pub mod warrant;
 pub mod waymark;
+pub mod weather;
 pub mod worker;
 
 pub use account::{identity, oauth, plc, proof, session};
