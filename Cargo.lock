@@ -94,10 +94,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "atmospheric-horizon"
-version = "0.13.0"
-
-[[package]]
 name = "atmospheric-server"
 version = "0.13.0"
 dependencies = [

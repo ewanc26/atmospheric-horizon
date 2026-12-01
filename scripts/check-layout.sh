@@ -45,7 +45,6 @@ scope_roots=(
   "crates/atmospheric-bridge/src"
   "crates/atmospheric-bridge/tests"
   "crates/atmospheric-pumpkin/src"
-  "mixins"
 )
 for root in "${scope_roots[@]}"; do
   if [[ ! -d "$root" ]]; then
