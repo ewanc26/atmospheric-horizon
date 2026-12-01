@@ -299,6 +299,10 @@ storage folder; the boundary stays exactly as it is either way.
 M2's standalone end-to-end proof still runs the worker against a real PDS —
 see "Manual check" below.
 
+### Waymarks: coarse waypoint records (#203, core)
+
+`crates/atmospheric/src/waymark/` defines the `club.atmospheric.waymark` record. It is pure data and validation: no network, disk or game code yet. A record holds a name (48 bytes, no control characters), an icon from an allowlist, a world scope id (64 bytes, plain ASCII, required), a coarse 128-block region index, and a creation time. It has no field for an exact position, because an AT Protocol repo is publicly readable. Exact coordinates, friends-only visibility and in-world rendering are deferred until they have an encryption and display design. Nothing here is published yet, so the README network disclosure is unchanged.
+
 ### Stage 1A: the loopback HTTP transport and Pumpkin client (`crates/atmospheric-bridge`, `crates/atmospheric-pumpkin`)
 
 The Pumpkin port replaces only the host-specific mixin layer. A Pumpkin WASM
