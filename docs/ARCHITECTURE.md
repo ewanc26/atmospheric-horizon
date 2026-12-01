@@ -1,5 +1,7 @@
 # Architecture
 
+> **Note (#244):** the project now targets Pumpkin. The horizon-mixins sections below (`mixins/atmospheric/`, the injected `runtime.rs`, the mixins bundle and `compatibility.json`) describe the removed legacy Horizon path and are kept as history only. The current architecture is the Pumpkin plugin, the loopback bridge and the shared worker; see [`PUMPKIN_PORT.md`](PUMPKIN_PORT.md).
+
 How atmospheric-horizon is put together, for reviewers, contributors, and coding agents. Start with `AGENTS.md` for the working rules.
 
 ## Architecture decision records

@@ -33,6 +33,10 @@ the GitHub Release. See the release section of `docs/ARCHITECTURE.md`.
   doorkeeper daemon, DID key resolution, PDS publishing, lexicon hosting,
   the in-game grant screen and the review screen remain deferred.
 
+### Changed
+
+- **Retargeted to Pumpkin (#244).** The Horizon mixin tree (`mixins/atmospheric/`), the root mod library, `horizon-mixin.toml` and the mixins release bundle are removed. The Pumpkin plugin, loopback bridge, shared worker and Fabric companion are the supported artifacts. `compatibility.json` stays, because the agent card and the Stand-In catalog read it at runtime; it still names the Horizon revision. The stdio `atmospheric-worker` binary is kept.
+
 ## [0.13.0] — 2026-11-25
 
 Thirteenth tagged release. Adds the Ledger of Decisions: a signed, privacy-preserving moderation record foundation in the optional `atmospheric-server` sidecar, with no change to Horizon's API or native/client halves.
