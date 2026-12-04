@@ -1,6 +1,6 @@
 # Pumpkin port plan and go/no-go gates
 
-**Status (29 November 2026): Gate 1 has passed in isolated staging with the live Pumpkin binary; the Gate 2 losses have been reversed with an optional Fabric 26.3 client companion; the live world is still running the earlier server-only build observation-only.** The working build is a **server integration plus client companion** on [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin). It provides 1:1 feature surface coverage at build level, but it is not yet a live-playtest-certified parity release: live skin-cache replacement is a safe no-op in 26.3, authoritative whole-player restore remains server-side, and the companion has not been exercised in the live world. The plugin and bridge installed in `/Volumes/Storage/Services/server/MC/Pumpkin-data` are the earlier observation-only artifacts; the join gate, chat mirror and digest stay off until real worker credentials are supplied, so no player is gated or published under placeholder credentials.
+**Status (29 November 2026): Gate 1 has passed in isolated staging with the live Pumpkin binary; the Gate 2 losses have been reversed with an optional Fabric 26.3 client companion; the live world is still running the earlier server-only build observation-only.** The working build is a **server integration plus client companion** on [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin). It provides 1:1 feature surface coverage at build level, but it is not yet a live-playtest-certified parity release: the companion now applies validated skin images to the local body texture through public rendering APIs (not yet in-world tested), authoritative whole-player restore remains server-side, and the companion has not been exercised in the live world. The plugin and bridge installed in `/Volumes/Storage/Services/server/MC/Pumpkin-data` are the earlier observation-only artifacts; the join gate, chat mirror and digest stay off until real worker credentials are supplied, so no player is gated or published under placeholder credentials.
 
 Evidence labels used below:
 
@@ -45,7 +45,7 @@ The server-only integration worktree was `sesh/pumpkin-integration`. Governance 
 - Recovery: restarting the worker changed the bridge instance from `7ba9-…` to `a37e-…`, replayed gate state, logged `atmospheric worker restarted; cached decisions were cleared`, and issued a fresh `request_id`. Hot-reloading the plugin also re-gated cleanly; no decision ID was reused.
 - No leakage: the capability token captured from `/atp link` was absent from server, bridge, fault-proxy and fake-service logs. Unlinked kick text is redacted plugin-side before it is cached. The only related fake-service log line is the route `POST /v1/browser/pairings`, never a generated URL or token.
 
-**Gate 2 decisions (owner direction, 29 November 2026):** the accepted losses were reversed by authorising a Fabric client companion and additive per-player ATProto sessions. Screenshots, keybinds, a companion screen, bottom-left HUD status and private per-player sessions are implemented at protocol/build level. Live skin-cache replacement remains a safe no-op, and authoritative whole-player restore remains server-side, so a live 1:1 claim still needs an in-world verification run. The client-companion branch is being delivered through a pull request and rebase merge; the live deployment has not been re-armed or republished as v0.13.0 parity.
+**Gate 2 decisions (owner direction, 29 November 2026):** the accepted losses were reversed by authorising a Fabric client companion and additive per-player ATProto sessions. Screenshots, keybinds, a companion screen, bottom-left HUD status, private per-player sessions and local body-texture application of a validated `skin.image` are implemented at protocol/build level. Full profile skin replacement (model/cape/elytra) and authoritative whole-player restore remain unavailable under the split contract, so a live 1:1 claim still needs an in-world verification run. The client-companion branch is being delivered through a pull request and rebase merge; the live deployment has not been re-armed or republished as v0.13.0 parity.
 
 ### Live world install [validated]
 
@@ -272,7 +272,7 @@ API names are from the `pumpkin:plugin@0.1.0` interface in the pinned crate. Pre
 | Keybinds (post location, screenshot, snapshot) and rebinding | No keybind capture API | Fabric registers `G`, `V`, `B`, `H` and `F9` in the companion category; all are rebindable in vanilla Controls |
 | Bottom-left HUD status box | No HUD drawing API | `HudElementRegistry.addLast` draws a three-line, 8-second status stack at bottom-left [build-validated] |
 | Options > Mods menu entry | Client UI | `F9` opens a companion session screen; it is not a literal Options > Mods entry |
-| In-game skin reload/application ([#113](https://github.com/ewanc26/atmospheric-horizon/issues/113)) | `set-skin` "only updates the fields, it doesn't reload the skin" | `skin.image` validates PNG bytes and model, but live skin-cache replacement is a safe no-op in 26.3; this is the remaining fidelity gap |
+| In-game skin reload/application ([#113](https://github.com/ewanc26/atmospheric-horizon/issues/113)) | `set-skin` "only updates the fields, it doesn't reload the skin" | `skin.image` validates a 64x64 PNG/model and swaps the local body texture through public rendering APIs; model/cape/elytra and remote players' views are unchanged [build-validated] |
 | Full player-NBT restore | No whole-player compound setter | `playerdata.restore` reports version and aspect count locally; authoritative restore remains server-side and is not yet full parity |
 | Local image paths for posts, avatar, banner and skin from a player's machine | The path would refer to the worker host, and the bridge refuses path commands | Companion screenshots are in-memory bytes; browser upload remains the route for other local images |
 | A private account per player for posting and social writes | One worker account | Additive worker `PlayerSession*` commands/events and `player-sessions.json`; UUID-to-DID resolution uses the identity service, and no credentials reach the client |
@@ -311,14 +311,14 @@ A decision by the repository owner, not an engineering test. It may run alongsid
 | Screenshot posting | Accept loss | **Fund Fabric companion**: `post.screenshot` sends PNG bytes from the client [build-validated] |
 | Keybinds and companion menu | Accept commands | **Fund Fabric companion**: rebindable `G`/`V`/`B`/`H`/`F9` and an F9 session screen [build-validated] |
 | Exact HUD placement | Accept actionbar substitute | **Fund Fabric companion**: bottom-left HUD element [build-validated] |
-| In-game skin application | Accept publish-only | **Fund worker + companion extension**: `skin.image` validates PNG/model; live cache apply remains a safe no-op in 26.3 |
+| In-game skin application | Accept publish-only | **Fund worker + companion extension**: `skin.image` validates PNG/model and applies the body texture locally via public APIs; full profile-model replacement is still blocked [build-validated] |
 | Full NBT restore and aspect sync | Drop from server-side MVP | **Fund additive worker/companion protocol**: version/aspect reporting implemented; authoritative whole-player restore still needs host support |
 | One operator account instead of per-player accounts | Accept one operator account | **Fund worker redesign**: additive per-player sessions with identity-service UUID-to-DID resolution and `player-sessions.json` |
 
 A client-assisted 1:1 feature surface is now implemented at build level, but it is not a live-parity claim until the companion is playtested in-world and the two bounded gaps above are resolved or explicitly accepted again.
 
 - **Go:** build-validated client-assisted coverage is sufficient to proceed to an in-world validation run with real credentials.
-- **No-go:** full live skin reload or authoritative whole-player restore is required before that run; pause those items rather than implying they work.
+- **No-go:** full profile skin reload (model/cape/elytra and remote visibility) or authoritative whole-player restore is required before that run; pause those items rather than implying the local body-image swap is full parity.
 
 ## Pinning and compatibility policy
 
@@ -421,6 +421,12 @@ CI uses Java 25 directly, so it does not need the local Java 27 override. `./gra
 All keys are registered in the `Atmospheric Horizon Companion` category and can be rebound in vanilla Controls. The F9 screen keeps only the entered handle and a pending authorization URL in memory. The URL is never logged, displayed, broadcast or stored; it is opened in the system browser or copied to that player's clipboard only when the matching button is pressed.
 
 The plugin relay enforces the same envelope limits as the client: header `ATMP` + version `1` + kind + u64 id + u16 totals/index/length, chunk payload `<= 28672` bytes, `<= 4096` chunks and `<= 8 MiB` per message. Bad framing, duplicates and oversize reset the assembly; incomplete assemblies expire after `60 s`. Worker writes still validate UUID-to-DID through the identity service, so a client cannot publish as another player by supplying a DID.
+
+#### Live skin image apply [build-validated]
+
+The unchanged v1 `skin.image` event is now a bounded client-side texture swap. `SkinImage` validates a 64x64 PNG and the classic/slim model in pure Java; the client reads those bytes with `NativeImage.read`, creates a `DynamicTexture` and calls `TextureManager.register` at the local player's current `PlayerSkin.body().texturePath()`. It refuses default/shared asset paths and paths shared with another listed player. The F9 session screen shows the last applied/failed result and the HUD mirrors it, including a caveat when the requested model differs from the current body model. No envelope field, chunk limit, capability URL rule or credential/bridge configuration changes.
+
+This is **not** a full skin-profile replacement. Public 26.3 surface inspection shows `SkinManager` exposes only `get(GameProfile)` and `createLookup(GameProfile, boolean)`; its cache key and invalidation are private. `PlayerInfo.skinLookup` is private, is built once by `SkinManager.createLookup` (which captures an already-resolved skin in a constant supplier), and has no public setter. `ClientboundPlayerInfoUpdatePacket` has no public constructor from entries — its public forms take server-side `ServerPlayer` objects — and `ClientPacketListener.handlePlayerInfoUpdate` uses `putIfAbsent`, so a synthetic update cannot replace an existing entry; `AbstractClientPlayer` also caches its `PlayerInfo` instance. Fabric API 0.167.0+26.3 has no skin override event. Adding a mixin, reflection into those fields or a direct texture download would break the binding split contract, so the model, cape, elytra and other players' views remain backed by the published profile. Another in-world run is still required before claiming live parity.
 
 ### Install into a throwaway server
 
@@ -530,7 +536,7 @@ Merge A first, then rebase B onto it. Follow `AGENTS.md`: atomic commits, linear
 | Companion enables a client to claim another player's session | Worker, plugin | Resolve UUID-to-DID through the identity service only; never trust a client DID; keep bridge token off the client |
 | Chunked companion payloads exhaust the sequential WASM store | Plugin | Enforce 28 KiB chunks, 4096 chunks, 8 MiB messages, 60 s expiry; reassemble and enqueue only, then relay from scheduler tasks |
 | Capability URL leaks through companion UI or logs | Fabric, plugin, worker | Keep it in memory, send only to the requesting player UUID, never log/broadcast/display it; F9 opens or copies on request only |
-| Skin reload or whole-player restore is mistaken for full parity | Docs, release | Keep the safe no-op and server-side restore caveats in this file and the manifest until an in-world run validates them |
+| Local skin texture swap or whole-player restore is mistaken for full parity | Docs, release | Keep the model/cape/elytra and server-side restore caveats in this file and the manifest until an in-world run validates them |
 
 ## When to pause or return to Horizon
 
