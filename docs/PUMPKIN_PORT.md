@@ -277,19 +277,19 @@ Pumpkin calls itself pre-release and its docs say the plugin API "may change at 
 | Server release | `0.2.2+26.3-26.60` was the plan pin; validation used the live binary `0.2.2+26.3-26.63` at `/Volumes/Storage/Services/server/MC/Pumpkin/target/release/pumpkin` [validated] |
 | `pumpkin-X64-Linux` SHA-256 | `3755df414cdece664223388a93421c5c674682f5b9264387416b8a9074cd8d59` (plan pin) |
 | `pumpkin-ARM64-macOS` SHA-256 | `b9fc3db0dfd41867c60abedc901539ec08da54454d2e8550fbd8e43a1c3447e1` (plan pin) |
-| `pumpkin-plugin-api` | `0.2.1+26.3-26.51` (newest on crates.io on 28 November), checksum `20a6a0d01590c31f1c55082acac8d23e83b136b056bc44ce2aaff1b18094f5ed` |
-| Plugin interface | `pumpkin:plugin@0.1.0`; the crate's 46 WIT files were re-diffed byte-for-byte against the live binary checkout's `crates/pumpkin-plugin-wit/v0.1` [validated] |
+| `pumpkin-plugin-api` | Git dependency pinned to commit `eda69440e6369c5f8a05c3f69fc809c40dab93a6` (the `0.2.2+26.3-26.60` tag). Newest crates.io release is `0.2.1+26.3-26.51`, which is WIT v0.1 only |
+| Plugin interface | `pumpkin:plugin@0.2.0` (WIT v0.2) from the pinned commit. The v0.1 interface, which the crates.io 0.2.1 release carries, was validated earlier [validated] |
 | Target | `wasm32-wasip2`, `crate-type = ["cdylib"]` |
 | Fabric companion | Minecraft `26.3`, Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Java release `25`, Loom `1.19-SNAPSHOT` [build-validated] |
 | Companion protocol | `atmospheric:play`, envelope version `1`; chunk `<= 28672` bytes, `<= 4096` chunks, message `<= 8 MiB`, assembly TTL `60 s` [build-validated] |
 
-The API crate version intentionally trails the server version: no `0.2.2` crate is published. The `0.2.1` API plus `0.2.2+26.3-26.63` binary pair loads [validated]. Record a checksum for the exact live binary before publishing release artifacts.
+No `0.2.2` crate is published, so the API comes from the upstream tag's commit. The v0.2 component loads on the `0.2.2+26.3-26.60` binary and on a `0.2.2+26.3-26.63` build from upstream source [validated]; on the 26.63 build, shutdown logs a command-unload warning (#253). Record a checksum for the exact live binary before publishing release artifacts.
 
 Rules:
 
-1. In `Cargo.toml` write `pumpkin-plugin-api = "=0.2.1"`. Cargo ignores the `+26.3-26.51` build metadata when resolving requirements, so the committed `Cargo.lock` and checksum are the real pin. Build with `--locked`.
+1. Pin the plugin API to a published crate version when one carries the WIT version the server runs. Until one does, the exception is an immutable upstream commit recorded in `Cargo.toml` and `Cargo.lock`. Build with `--locked`.
 2. Never use `nightly` or `canary`. They are rolling tags.
-3. Never use a git or branch dependency for the plugin API.
+3. Never use a branch or tag dependency for the plugin API. A git dependency must name an immutable `rev`, and it must be listed as an exception here with its reason, as the current pin is.
 4. Keep Pumpkin pins in their own manifest (for example `pumpkin-compatibility.json`). `compatibility.json` stays Horizon-only: the worker and the release process read it.
 5. Bump server and API together in a dedicated pull request that records new hashes, re-diffs the WIT, re-checks the [corrections table](#corrections-to-the-research) and re-runs Gate 1.
 6. The pinned tag already contains a `v0.2` host with concurrent execution, which might remove the stall hazard, but it sits behind the `plugin-v0_2` cargo feature, which is not enabled by default ("off until the v0.2 ABI is finished" [source: `crates/pumpkin/Cargo.toml`]), and its guest crate is only on `master`. Whether any release binary enables it is [unverified]. Moving to it is a migration with its own gate run, not a version bump.

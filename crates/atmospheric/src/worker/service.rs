@@ -6,6 +6,7 @@
 //! mod's own storage folder. Keeping that boundary is what makes the rest of
 //! the crate testable without a game.
 
+use crate::weather::intensity::Intensity;
 use crate::{
     Command, Config, Event, ImagePostTarget, LabelerPlayer, PlayerAspect, PlayerSessionState,
     SweepPlayer, actions, card, chats,
@@ -208,6 +209,12 @@ pub fn spawn(
                 let mut worker = Worker::new(options, events, oauth_tx, colibri_tx);
                 worker.emit(Event::Session(SessionState::LoggedOut));
                 worker.emit_join_gate_state();
+                // Relay Wind (#184): off unless `relay_wind_enabled`. The socket
+                // runs in its own task on this runtime, and only band updates
+                // come back to this loop.
+                let (relay_tx, mut relay_rx) =
+                    tokio::sync::mpsc::unbounded_channel::<crate::weather::intensity::Intensity>();
+                let mut relay_armed = worker.start_relay(relay_tx);
                 // M61: negate `online` labels left by an unclean game stop.
                 // A no-op unless the labeler triggers are configured.
                 worker.recover_labeler_online().await;
@@ -302,6 +309,12 @@ pub fn spawn(
                         update = colibri_rx.recv() => {
                             if let Some(update) = update {
                                 worker.handle_colibri_update(update).await;
+                            }
+                        }
+                        band = relay_rx.recv(), if relay_armed => {
+                            match band {
+                                Some(intensity) => worker.emit(Event::RelayWind { intensity }),
+                                None => relay_armed = false,
                             }
                         }
                         _ = poll.tick() => {
@@ -704,6 +717,26 @@ impl Worker {
 
     fn config_path(&self) -> PathBuf {
         self.storage_dir.join(CONFIG_FILE)
+    }
+
+    /// Starts Relay Wind (#184) when it is enabled and returns whether the band
+    /// channel is live. Nothing starts, and no socket opens, when it is off. An
+    /// invalid endpoint is reported to the game and nothing starts.
+    fn start_relay(&self, bands: tokio::sync::mpsc::UnboundedSender<Intensity>) -> bool {
+        let Ok(config) = self.load_config() else {
+            return false;
+        };
+        match crate::relay::client::plan(&config) {
+            Ok(Some(url)) => {
+                tokio::spawn(crate::relay::client::run(url, bands));
+                true
+            }
+            Ok(None) => false,
+            Err(message) => {
+                self.fail(message);
+                false
+            }
+        }
     }
 
     /// Read the settings file. Only this module touches disk.
@@ -5451,6 +5484,8 @@ mod tests {
             colibri_server_events_enabled: true,
             colibri_server_events_fallback_enabled: true,
             warrant_issuers: Vec::new(),
+            relay_wind_enabled: false,
+            relay_wind_url: crate::relay::client::DEFAULT_URL.into(),
         }
     }
 
@@ -7413,6 +7448,8 @@ mod tests {
             colibri_server_events_enabled: true,
             colibri_server_events_fallback_enabled: true,
             warrant_issuers: Vec::new(),
+            relay_wind_enabled: false,
+            relay_wind_url: crate::relay::client::DEFAULT_URL.into(),
         };
         command_tx
             .send(Command::SaveConfig {

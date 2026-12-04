@@ -14,7 +14,37 @@ the GitHub Release. See the release section of `docs/ARCHITECTURE.md`.
 
 ### Added
 
+- **Relay Wind intensity core (#184, pure data).** A new `atmospheric::weather` scope holds a fixed-size activity window (post and event counts, each capped at 10,000,000), a monotone mapping to Calm, Breeze and Gale using integer thresholds at 20 and 200, and a deterministic smoothing pass that caps a lone Gale at Breeze. No firehose, network, in-world or plugin code is added yet.
+- **Relay Wind firehose counts consumer (#184, opt-in).** With `relay_wind_enabled` (default off), the worker reads a receive-only Jetstream subscription at `relay_wind_url` and keeps per-minute post and event counts only, discarding each event after counting. Each completed window is smoothed into the new additive `RelayWind` event. Nothing is sent over the socket and nothing is persisted.
+- **Deeds coarse record core (#187, pure data).** A new `atmospheric::deed` scope defines the `club.atmospheric.deed` record with validation: a 48-byte name without control characters, a coarse 128-block region (shared with waymarks), a plain-ASCII owner DID and a creation time. Records carry no exact position, and revocation is by deleting the record. Claim conflicts, publishing and network code are not yet implemented.
+- **Almanac event core (#202, pure data).** A new `atmospheric::almanac` scope with a validated event record (UTC `Z` timestamps only, capped titles and locations, at most 512 events per list) and a pure upcoming selection that drops ended events, sorts by start and caps at 10. No fetching, issuer allowlist, RSVP, network or disk code yet.
 - Experimental `atmospheric-bridge` crate and binary (Pumpkin port stage 1A): runs the unchanged worker and carries its Command/Event JSON over a loopback-only HTTP listener — `POST /command` (202 + event cursor), `GET /events` (non-destructive cursor read with optional long poll) and `GET /healthz` — with a `Host` allowlist, required JSON bodies and an optional `ATMOSPHERIC_BRIDGE_TOKEN` bearer token. The stdio `atmospheric-worker` is unchanged; the bridge is not yet packaged by the release workflow.
+- **Stand-In local-deny path (#206, protocol foundation; part of #206).** A new
+  `atmospheric::standin` scope holds pure, deny-by-default authorization for
+  delegating `horizon-ctl` commands to an agent DID. The 114 command names
+  are pinned to the validated Horizon revision; an unknown name fails
+  closed, and session/world lifecycle, multiplayer, scripting and waits, raw
+  input, recording, benchmarks, file-writing and settings commands, `command`
+  and every cheat are always denied, as are `--confirm` tokens, `/`-prefixed
+  words in `chat`/`type`, and lines with shell quoting, escapes, comments or
+  non-printable-ASCII bytes. Signed `club.atmospheric.agent.grant` records
+  carry 1–64 exact command lines and a required window of at most 24 hours;
+  signed revocations name the grant rkey. Agents present a signed
+  `club.atmospheric.agent.challenge` over a single-use nonce from the
+  doorkeeper's bounded in-memory book, and every decision, allowed or
+  denied, yields a signed `club.atmospheric.agent.receipt` with one of 15
+  stable reasons. No network, socket, process or disk use is added; the
+  doorkeeper daemon, DID key resolution, PDS publishing, lexicon hosting,
+  the in-game grant screen and the review screen remain deferred.
+
+### Added
+
+- **Waymark records, core (#203).** The `club.atmospheric.waymark` record type with caps, an icon allowlist and coarse 128-block regions. Pure validation only; no exact coordinates, publishing or rendering yet.
+
+### Changed
+
+- **Plugin moved to the Pumpkin v0.2 plugin API (#249, #252).** The WASM plugin now builds against the WIT v0.2 interface, pinned to the upstream commit for tag `0.2.2+26.3-26.60`, because no crates.io release carries it. It loads on that binary and on a 26.63 build from upstream source. Command registration keeps the library loaded at shutdown (#253).
+- **Retargeted to Pumpkin (#244).** The Horizon mixin tree (`mixins/atmospheric/`), the root mod library, `horizon-mixin.toml` and the mixins release bundle are removed. The Pumpkin plugin, loopback bridge, shared worker and Fabric companion are the supported artifacts. `compatibility.json` stays, because the agent card and the Stand-In catalog read it at runtime; it still names the Horizon revision. The stdio `atmospheric-worker` binary is kept.
 
 ## [0.13.0] — 2026-11-25
 

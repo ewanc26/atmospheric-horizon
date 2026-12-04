@@ -1,8 +1,9 @@
 //! Sidecar worker binary for the atmospheric Horizon mod (M17, issue #2
 //! option 3).
 //!
-//! The game-side module (`mixins/atmospheric/runtime.rs`, std-only) spawns
-//! this binary next to the game executable and talks to it over stdio:
+//! The legacy Horizon module (removed in #244) spawned this binary next to the
+//! game executable; the binary is kept as a stdio entry point for the same
+//! worker. It talks over stdio:
 //! newline-delimited JSON [`Command`]s on stdin in, newline-delimited JSON
 //! [`Event`]s on stdout out (serde's externally tagged format — pinned by the
 //! crate's unit tests). Stdin EOF shuts the worker down cleanly, so the game
