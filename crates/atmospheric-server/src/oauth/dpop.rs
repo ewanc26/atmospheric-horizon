@@ -14,8 +14,10 @@ pub struct DpopKey {
 
 impl DpopKey {
     pub fn generate() -> Self {
+        use getrandom::{SysRng, rand_core::UnwrapErr};
+        use p256::elliptic_curve::common::Generate;
         Self {
-            secret: p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng),
+            secret: p256::SecretKey::generate_from_rng(&mut UnwrapErr(SysRng)),
         }
     }
 
@@ -28,7 +30,7 @@ impl DpopKey {
     }
 
     fn public_jwk(&self) -> serde_json::Value {
-        let point = self.verifying_key().to_encoded_point(false);
+        let point = self.verifying_key().to_sec1_point(false);
         let bytes = point.as_bytes();
         serde_json::json!({
             "crv": "P-256",
