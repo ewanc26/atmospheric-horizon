@@ -59,18 +59,16 @@ final class ServerEventHandler {
 		}
 	}
 
-	private static void handleSkinImage(ServerEvent event) throws ProtocolException {
-		String model = event.string("model");
-		if (!"classic".equals(model) && !"slim".equals(model)) {
-			throw new ProtocolException("Invalid skin model");
+	private static void handleSkinImage(ServerEvent event) {
+		try {
+			byte[] png = Base64.getDecoder().decode(event.string("png_base64"));
+			SkinApply.apply(png, event.string("model"));
+		} catch (ProtocolException | IllegalArgumentException e) {
+			// Malformed events never carry the skin bytes into the renderer. Do not log
+			// the exception text: it may include data from an untrusted server message.
+			CompanionState.setSkinStatus("Live skin apply failed: malformed skin event");
+			CompanionState.status("Live skin apply failed: malformed skin event");
 		}
-		byte[] png = Base64.getDecoder().decode(event.string("png_base64"));
-		if (png.length < 8 || png[0] != (byte) 0x89 || png[1] != 'P' || png[2] != 'N' || png[3] != 'G') {
-			throw new ProtocolException("Skin image is not a PNG");
-		}
-		// Skin replacement hooks in 26.3 are not stable enough to ship safely. Decode and
-		// validate locally, then no-op with a clear status line rather than risk a crash.
-		CompanionState.status("Skin image received (" + png.length + " bytes); live apply is a safe no-op");
 	}
 
 	private static String redactUrls(String text) {

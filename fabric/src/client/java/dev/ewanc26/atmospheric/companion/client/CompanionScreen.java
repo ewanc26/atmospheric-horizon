@@ -81,6 +81,7 @@ public final class CompanionScreen extends Screen {
 				? "Authorize link appears when the server requests it."
 				: "Authorize link ready. Open or copy it; the URL is not shown here.";
 		graphics.text(this.font, hint, x, y + 120, 0xFFAAAAAA, false);
+		graphics.text(this.font, "Skin: " + CompanionState.skinStatus(), x, y + 134, 0xFFAAAAAA, false);
 	}
 
 	private void login() {

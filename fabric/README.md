@@ -72,9 +72,10 @@ the URL to the requesting player's clipboard when the matching button is pressed
 
 - No mixins are shipped. Screenshots use vanilla `Screenshot.grab` on the main render
   target and read the resulting PNG locally; filesystem paths are never sent.
-- `skin.image` PNG bytes are decoded and validated, but live skin replacement is a
-  deliberate safe no-op in 26.3 because the skin cache hooks are not stable. A HUD line
-  reports receipt instead of risking a crash.
+- `skin.image` PNG bytes are validated as a 64x64 PNG and applied to the local player's
+  current downloaded body texture through public rendering APIs. The skin profile
+  (model/cape/elytra) and remote players' views are unchanged; default or shared texture
+  paths are refused. The F9 screen and HUD report the applied/failed result.
 - `playerdata.restore` only reports version/aspect count locally. Inventory and other
   authoritative state remain server-side.
 - Only public Fabric API hooks and Minecraft/Gson classes are used; no HTTP client or
