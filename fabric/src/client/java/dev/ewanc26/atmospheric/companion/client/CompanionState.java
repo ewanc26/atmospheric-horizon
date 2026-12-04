@@ -15,6 +15,7 @@ public final class CompanionState {
 	private static byte[] latestScreenshot;
 	private static String handle = "";
 	private static String pendingAuthorizeUrl;
+	private static String skinStatus = "No skin image received this session";
 
 	private CompanionState() {
 	}
@@ -84,9 +85,20 @@ public final class CompanionState {
 		pendingAuthorizeUrl = null;
 	}
 
+	public static synchronized void setSkinStatus(String value) {
+		skinStatus = value == null || value.isBlank()
+				? "No skin image received this session"
+				: value;
+	}
+
+	public static synchronized String skinStatus() {
+		return skinStatus;
+	}
+
 	public static void clearSession() {
 		setHandle("");
 		clearPendingAuthorizeUrl();
+		setSkinStatus(null);
 		synchronized (LINES) {
 			LINES.clear();
 		}
