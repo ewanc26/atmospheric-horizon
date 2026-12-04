@@ -261,9 +261,12 @@ pub fn client_id(scope: &str) -> String {
 
 /// A random URL-safe token (base64url of `bytes` random bytes).
 pub fn random_token(bytes: usize) -> String {
-    use p256::elliptic_curve::rand_core::{OsRng, RngCore};
+    use getrandom::{
+        SysRng,
+        rand_core::{Rng, UnwrapErr},
+    };
     let mut buf = vec![0u8; bytes];
-    OsRng.fill_bytes(&mut buf);
+    UnwrapErr(SysRng).fill_bytes(&mut buf);
     b64url(&buf)
 }
 
@@ -320,8 +323,10 @@ pub struct DpopKey {
 
 impl DpopKey {
     pub fn generate() -> Self {
+        use getrandom::{SysRng, rand_core::UnwrapErr};
+        use p256::elliptic_curve::common::Generate;
         Self {
-            secret: p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng),
+            secret: p256::SecretKey::generate_from_rng(&mut UnwrapErr(SysRng)),
         }
     }
 
@@ -336,7 +341,7 @@ impl DpopKey {
     /// The public JWK (`crv`/`kty`/`x`/`y`), as embedded in every proof's
     /// header.
     pub fn public_jwk(&self) -> serde_json::Value {
-        let point = self.verifying_key().to_encoded_point(false);
+        let point = self.verifying_key().to_sec1_point(false);
         let bytes = point.as_bytes();
         serde_json::json!({
             "crv": "P-256",

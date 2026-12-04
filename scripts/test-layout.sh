@@ -17,8 +17,7 @@ make_file() {
   : >"$path"
 }
 
-# A valid tree with every migrated crate, the Cargo target exceptions and the
-# mixin helper scope.
+# A valid tree with every migrated crate and the Cargo target exceptions.
 for path in \
   crates/atmospheric/src/lib.rs \
   crates/atmospheric/src/account/mod.rs \
@@ -37,9 +36,7 @@ for path in \
   crates/atmospheric-pumpkin/src/client/bridge.rs \
   crates/atmospheric-pumpkin/src/config/mod.rs \
   crates/atmospheric-pumpkin/src/config/settings.rs \
-  crates/atmospheric/examples/pds_check.rs \
-  mixins/atmospheric/runtime.rs \
-  mixins/atmospheric/colibri/join.rs; do
+  crates/atmospheric/examples/pds_check.rs; do
   make_file "$path"
 done
 

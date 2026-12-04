@@ -140,8 +140,9 @@ fn dpop_proof_is_a_signed_es256_jwt_with_the_right_claims() {
     let mut point_bytes = vec![0x04u8];
     point_bytes.extend(b64url_decode(jwk["x"].as_str().unwrap()).unwrap());
     point_bytes.extend(b64url_decode(jwk["y"].as_str().unwrap()).unwrap());
-    let point = p256::EncodedPoint::from_bytes(&point_bytes).unwrap();
-    let verifying = p256::ecdsa::VerifyingKey::from_encoded_point(&point).unwrap();
+    let point =
+        p256::elliptic_curve::sec1::Sec1Point::<p256::NistP256>::from_bytes(&point_bytes).unwrap();
+    let verifying = p256::ecdsa::VerifyingKey::from_sec1_point(&point).unwrap();
     let signature = Signature::try_from(b64url_decode(parts[2]).unwrap().as_slice()).unwrap();
     verifying
         .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)
@@ -205,8 +206,9 @@ pub(crate) fn verify_proof(
     let mut point_bytes = vec![0x04u8];
     point_bytes.extend(b64url_decode(jwk["x"].as_str().unwrap()).unwrap());
     point_bytes.extend(b64url_decode(jwk["y"].as_str().unwrap()).unwrap());
-    let point = p256::EncodedPoint::from_bytes(&point_bytes).unwrap();
-    let verifying = p256::ecdsa::VerifyingKey::from_encoded_point(&point).unwrap();
+    let point =
+        p256::elliptic_curve::sec1::Sec1Point::<p256::NistP256>::from_bytes(&point_bytes).unwrap();
+    let verifying = p256::ecdsa::VerifyingKey::from_sec1_point(&point).unwrap();
     let signature = Signature::try_from(b64url_decode(parts[2]).unwrap().as_slice()).unwrap();
     verifying
         .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)

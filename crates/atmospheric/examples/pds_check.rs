@@ -140,6 +140,8 @@ fn main() {
         rpg_items_enabled: false,
         rpg_items_max_per_scan: 10,
         warrant_issuers: Vec::new(),
+        relay_wind_enabled: false,
+        relay_wind_url: atmospheric::relay::client::DEFAULT_URL.into(),
         trusted_server_keys: env::var("ATMOSPHERIC_TRUSTED_SERVER_KEYS")
             .ok()
             .filter(|s| !s.trim().is_empty())

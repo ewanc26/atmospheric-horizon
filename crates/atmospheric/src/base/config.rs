@@ -217,6 +217,21 @@ pub struct Config {
     /// collection. Empty by default: nothing is trusted until configured.
     #[serde(default)]
     pub warrant_issuers: Vec<WarrantIssuer>,
+    /// Subscribe to the Jetstream relay and turn each minute's post and event
+    /// counts into Relay Wind weather (#184). Off by default. When on, the
+    /// worker opens one receive-only WebSocket to `relay_wind_url`; only
+    /// per-window counts are kept, and no identity or content is stored.
+    #[serde(default)]
+    pub relay_wind_enabled: bool,
+    /// The Jetstream subscribe endpoint for Relay Wind (#184). Only this URL is
+    /// used, and nothing is sent over it.
+    #[serde(default = "default_relay_wind_url")]
+    pub relay_wind_url: String,
+}
+
+/// The default Relay Wind endpoint, used when the setting is absent (#184).
+fn default_relay_wind_url() -> String {
+    crate::relay::client::DEFAULT_URL.into()
 }
 
 impl Default for Config {
@@ -268,6 +283,8 @@ impl Default for Config {
             rpg_items_enabled: false,
             rpg_items_max_per_scan: 10,
             warrant_issuers: Vec::new(),
+            relay_wind_enabled: false,
+            relay_wind_url: default_relay_wind_url(),
         }
     }
 }
@@ -355,6 +372,8 @@ mod tests {
             rpg_items_enabled: true,
             rpg_items_max_per_scan: 3,
             warrant_issuers: Vec::new(),
+            relay_wind_enabled: true,
+            relay_wind_url: "wss://relay.example/subscribe".into(),
         };
         let raw = config.to_json().unwrap();
         let back = Config::from_json(&raw).unwrap();
