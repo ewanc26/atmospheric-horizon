@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for AI coding agents working in **atmospheric-horizon**.
+Guidance for AI coding agents working in **atmospheric-pumpkin**.
 
 ## Project overview
 
