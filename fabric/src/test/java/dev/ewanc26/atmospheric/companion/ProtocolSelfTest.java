@@ -10,6 +10,7 @@ import dev.ewanc26.atmospheric.companion.protocol.MessageReassembler;
 import dev.ewanc26.atmospheric.companion.protocol.ProtocolException;
 import dev.ewanc26.atmospheric.companion.protocol.ProtocolJson;
 import dev.ewanc26.atmospheric.companion.protocol.ServerEvent;
+import dev.ewanc26.atmospheric.companion.protocol.SkinImage;
 
 /** Plain Java self-test invoked by the Gradle protocolTest task. */
 public final class ProtocolSelfTest {
@@ -23,6 +24,7 @@ public final class ProtocolSelfTest {
 		timeout();
 		jsonCommands();
 		jsonEvents();
+		skinImage();
 		System.out.println("ProtocolSelfTest: all checks passed");
 	}
 
@@ -148,6 +150,47 @@ public final class ProtocolSelfTest {
 				throw new RuntimeException(e);
 			}
 		});
+	}
+
+	private static void skinImage() throws ProtocolException {
+		byte[] png = pngHeader(64, 64);
+		SkinImage.Validated validated = SkinImage.validate(png, "slim");
+		check("slim".equals(validated.model()), "skin model");
+		check(Arrays.equals(png, validated.png()), "validated PNG bytes");
+
+		expectProtocol(() -> SkinImage.validate(png, "wide"));
+		expectProtocol(() -> SkinImage.validate(new byte[] {(byte) 0x89, 'P'}, "classic"));
+		expectProtocol(() -> SkinImage.validate(pngHeader(32, 32), "classic"));
+		expectProtocol(() -> SkinImage.validate(pngHeader(128, 64), "classic"));
+
+		SkinImage.Result sameModel = SkinImage.Result.applied("classic", "classic");
+		check(sameModel.applied() && !sameModel.message().contains("model stays"), "skin applied status");
+		SkinImage.Result otherModel = SkinImage.Result.applied("slim", "classic");
+		check(otherModel.applied() && otherModel.message().contains("model stays classic"),
+				"skin applied model caveat");
+		SkinImage.Result failed = SkinImage.Result.failed("texture is shared");
+		check(!failed.applied()
+				&& "Live skin apply failed: texture is shared".equals(failed.message()), "skin failure status");
+	}
+
+	private static byte[] pngHeader(int width, int height) {
+		byte[] header = new byte[24];
+		header[0] = (byte) 0x89;
+		header[1] = 'P';
+		header[2] = 'N';
+		header[3] = 'G';
+		header[4] = '\r';
+		header[5] = '\n';
+		header[6] = 0x1A;
+		header[7] = '\n';
+		header[11] = 13;
+		header[12] = 'I';
+		header[13] = 'H';
+		header[14] = 'D';
+		header[15] = 'R';
+		header[19] = (byte) width;
+		header[23] = (byte) height;
+		return header;
 	}
 
 	@FunctionalInterface
