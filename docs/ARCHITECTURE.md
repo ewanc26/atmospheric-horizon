@@ -444,6 +444,30 @@ plugin-side before it is cached. A new bridge `instance` clears cached
 decisions; plugin hot reload issues fresh ids. Capability URLs go only to the
 requesting player's UUID and are never logged or broadcast.
 
+**Stage 3 hooks.** The same scheduler owns all periodic work, so the plugin
+still registers no tick handler. Gate sweeps are throttled by the worker's
+`JoinGateState.sweep_seconds`; labeler sweeps use the plugin's
+`labeler_sweep_seconds`, with immediate one-player sweeps on join and a
+`LabelerPlayerLeft` command on leave. Each sweep sends only canonical UUIDs,
+names and vanilla op/statistic values over loopback. `JoinGateKicks` is applied
+only to UUIDs the worker confirms are no longer on the list, with a fixed
+link-free reason. `CheckPlayerProfile` emits no requester-specific reply: the
+worker resolves the identity link and applies its own pronoun precedence, then
+the scheduler applies the resulting `PlayerProfile.nickname` to that UUID's
+display and tab-list names. No `atmospheric:play` kind changes and no worker
+wire-shape changes were needed.
+
+All writes through the worker's one account are gated by the configured
+`operator_uuid` **and** the existing `atmospheric:command.post` permission.
+That covers `/atp post`, `/atp chat`, the chat mirror, and the death and
+advancement hooks: a non-operator's hook is dropped before any worker command
+is queued, so their words cannot be published under the operator account.
+With no `operator_uuid` set, every player-originated write to that account is
+disabled. The console has no player identity and keeps its existing access.
+Death and advancement text is flattened, stripped of control characters and
+capped at 200 characters before it is sent; worker config flags decide whether
+to post, and no `PublishServerCard` command is sent.
+
 The tests drive a real worker on an empty data dir, so no network is touched:
 `tests/http.rs` pins the startup events and a `ServerAccountStatus` round trip
 against serde's own `Event` encoding (stdio parity), plus the framing, guard

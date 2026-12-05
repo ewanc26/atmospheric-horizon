@@ -176,6 +176,58 @@ Per-player accounts would need worker changes (or one worker per player, which n
 
 The research estimates one to two weeks for the spike and six to ten for an MVP. Both are speculative; no porting work has been timed.
 
+### Stage 3 implementation (29 November 2026)
+
+This branch implements the server-side slice without changing the worker's
+`Command` or `Event` wire shapes: every needed variant already exists, so there
+is **no worker wire-shape proposal** to carry into another branch. No
+`PublishServerCard` command is sent, no `atmospheric:play` payload kind changes,
+and no tick event is registered.
+
+- **Operator-only writes.** `config.json` gains `operator_uuid`, a canonical
+  hyphenated UUID. A player-originated write through the worker's one account
+  requires both the existing `atmospheric:command.post` permission and that
+  exact UUID. With no UUID configured, every player write to that account is
+  disabled, whatever the player's permission level. The chat mirror,
+  `/atp post`, `/atp chat`, and the death and advancement hooks all use this
+  check; another player's words are dropped in the hook, never rewritten under
+  the operator account. The console keeps its existing operator access because
+  it has no player identity.
+- **Death and achievement posts.** `PlayerDeathEvent` and
+  `PlayerAdvancementDoneEvent` handlers enqueue `PostDeathMessage` and
+  `PostAchievement` as fire-and-forget scheduler work. Text is flattened,
+  control characters are removed and posts are capped at 200 characters. The
+  worker honours its own `post_death_messages` / `post_achievement_messages`
+  flags and adds the `☠` / `🏆` prefix. The advancement event carries an id, so
+  the plugin composes a readable title from its last path segment.
+- **Online whitelist sweep.** `JoinGateState.sweep_seconds` is cached from the
+  worker, and the scheduler throttles `JoinGateSweep` to that period. It sends
+  the online players' canonical UUIDs and names; the worker resolves linked
+  DIDs and emits `JoinGateKicks` only for confirmed removals. The plugin kicks
+  only those UUIDs, with a fixed link-free reason. A worker restart resets the
+  sweep clock with the cached decisions.
+- **Linked names and pronouns.** Joining queues `CheckPlayerProfile`; the
+  worker reads the profile unauthenticated, applies its existing pronoun
+  precedence and emits one composed `nickname`. The scheduler applies that
+  nickname to the matching player's display and tab-list names only when it
+  differs from the Minecraft name. Pronouns are never sent as a separate field
+  or invented by the plugin.
+- **Labeler triggers.** Join and leave queue `LabelerSweep` /
+  `LabelerPlayerLeft` immediately; a configurable `labeler_sweep_seconds`
+  period re-evaluates online players. The plugin reads vanilla op level,
+  play-time, mob kills, deaths and dragon kills locally and sends only the
+  worker's `LabelerPlayer` fields over loopback; the worker decides which
+  labels and milestones to assert.
+
+Validation is host-side only in this branch: wire-shape tests compare each new
+hand-built command with the worker's serde `Command` encoding, settings tests
+cover the operator UUID and sweep period, and helper tests cover post text and
+operator-write gating. No live credentials were used and no in-world playtest
+is claimed; the live-world caveat at the top of this file still applies.
+Deferred to a later stage: in-world verification of sweeps, linked names,
+death and achievement posts, the wrong-engine server card, and worker command
+priority/preemption.
+
 ## Feature mapping: v0.13.0 to Pumpkin
 
 API names are from the `pumpkin:plugin@0.1.0` interface in the pinned crate. Presence in the interface is [source]; behaviour is [unverified] until a spike exercises it.
@@ -406,14 +458,16 @@ The plugin does **not** read bridge settings from environment variables. On firs
   "worker_url": "http://127.0.0.1:8788/command",
   "worker_token": "replace-with-the-bridge-token",
   "join_gate": false,
+  "operator_uuid": null,
   "chat_mirror": "off",
   "digest_seconds": 0,
+  "labeler_sweep_seconds": 60,
   "connect_timeout_ms": 1000,
   "response_timeout_ms": 5000
 }
 ```
 
-Port 8788 is the bridge's default and avoids `atmospheric-server`'s 8787. Protect `plugins/data/atmospheric/config.json` (`chmod 600`); it holds the bearer token and is the only secret the plugin has. Start the bridge, then the server, and check the log for `Loaded atmospheric` and the four-permission list. Set `join_gate` to `true` only after the worker has real credentials and `GET /healthz` reports `worker: running`; set `chat_mirror` to `record` only on a single-operator server, since that publishes the operator's account.
+Port 8788 is the bridge's default and avoids `atmospheric-server`'s 8787. Protect `plugins/data/atmospheric/config.json` (`chmod 600`); it holds the bearer token and is the only secret the plugin has. Start the bridge, then the server, and check the log for `Loaded atmospheric` and the four-permission list. Set `join_gate` to `true` only after the worker has real credentials and `GET /healthz` reports `worker: running`; set `chat_mirror` to `record` only on a single-operator server, since that publishes the operator's account. Set `operator_uuid` to the one player who may write through that account; leaving it `null` keeps death, achievement, chat-mirror and `/atp` writes disabled for players. `labeler_sweep_seconds` defaults to `60`; `0` disables the periodic labeler sweep while join and leave triggers remain active.
 
 ## Licensing boundary
 
@@ -461,6 +515,7 @@ Merge A first, then rebase B onto it. Follow `AGENTS.md`: atomic commits, linear
 - [x] Build the Fabric 26.3 companion with keybinds, HUD, session screen, screenshot transport and pure protocol self-test [build-validated].
 - [x] Keep capability URLs out of companion logs, chat and HUD; the F9 screen opens or copies them only on explicit request [build-validated].
 - [x] Add CI and release artifacts for the companion jar and update the compatibility manifest [build-validated].
+- [x] Add stage-3 server-side hooks (operator-only death/achievement posts, gate sweep, linked names, labeler triggers) with host wire and gating tests [host-validated].
 - [ ] Run an in-world companion playtest with real per-player credentials before claiming live 1:1 parity.
 
 ## Open risks for implementation

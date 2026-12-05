@@ -6,15 +6,26 @@
 //! bridge from delaying a tick.
 
 use pumpkin_plugin_api::logging::{LogLevel, log};
+use pumpkin_plugin_api::permission::PermissionLevel;
 use pumpkin_plugin_api::scheduler::SchedulerExt;
-use pumpkin_plugin_api::{Context, Server};
+use pumpkin_plugin_api::text::TextComponent;
+use pumpkin_plugin_api::wit::pumpkin::plugin::player::{
+    BedrockDisconnectReason, BedrockKickOptions, JavaKickOptions,
+};
+use pumpkin_plugin_api::{Context, CustomStatistic, Player, Server, StatisticCategory, uuid};
 use serde_json::Value;
 
 use crate::bridge::{event_kind, field, field_bool, field_str};
 
 use super::companion;
 use super::runtime::{self, Work};
-use super::work::Request;
+use super::work::{LabelerPlayer, Request, SweepPlayer};
+
+/// The M42 sweep uses the same reason as a denied first login. It never
+/// contains a link, so it is safe to put on a disconnect screen.
+const GATE_SWEEP_DENIED: &str = "You are not on this server's Bluesky whitelist.";
+/// Pumpkin's registry id for `minecraft:ender_dragon`, used by M62.
+const ENDER_DRAGON_ID: i32 = 44;
 
 /// Poll twice a second. The bridge does not long-poll; `wait_ms` is always 0.
 const POLL_TICKS: u64 = 10;
@@ -53,6 +64,22 @@ fn tick(server: Server) {
     if rt.refresh_due() {
         rt.queue(Work::fire_and_forget(Request::Refresh));
         rt.mark_refresh();
+    }
+
+    let (gate_due, labeler_due) = rt.sweeps_due();
+    if gate_due || labeler_due {
+        let (gate_players, labeler_players) = collect_players(&server, gate_due, labeler_due);
+        if gate_due {
+            rt.queue(Work::fire_and_forget(Request::JoinGateSweep {
+                players: gate_players,
+            }));
+        }
+        if labeler_due {
+            rt.queue(Work::fire_and_forget(Request::LabelerSweep {
+                players: labeler_players,
+            }));
+        }
+        rt.mark_sweeps(gate_due, labeler_due);
     }
 
     if let Some(work) = rt.expire_active(rt.response_timeout()) {
@@ -188,6 +215,8 @@ fn apply_active(event: &Value, server: &Server) -> bool {
 fn apply_event(event: &Value, server: &Server) {
     match event_kind(event) {
         Some("JoinGateState") => apply_join_gate(event),
+        Some("JoinGateKicks") => apply_gate_kicks(event, server),
+        Some("PlayerProfile") => apply_player_profile(event, server),
         Some("Notifications") => apply_notifications(event),
         // Never log a Failed message: it may carry a capability URL. The
         // requester, if any, saw it through `apply_active` already.
@@ -219,7 +248,110 @@ fn apply_event(event: &Value, server: &Server) {
 
 fn apply_join_gate(event: &Value) {
     let enabled = field_bool(event, "JoinGateState", "enabled").unwrap_or(false);
-    runtime::runtime().set_gate_enabled(runtime::runtime().gate_required() && enabled);
+    let sweep_seconds = field(event, "JoinGateState", "sweep_seconds")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let rt = runtime::runtime();
+    rt.set_gate_enabled(rt.gate_required() && enabled);
+    rt.set_gate_sweep_seconds(sweep_seconds);
+}
+
+/// Capture the online players once for both periodic sweeps. The worker
+/// resolves UUIDs through the identity service; it never trusts a name.
+fn collect_players(
+    server: &Server,
+    gate: bool,
+    labeler: bool,
+) -> (Vec<SweepPlayer>, Vec<LabelerPlayer>) {
+    let players = server.get_all_players();
+    let gate_players = if gate {
+        players
+            .iter()
+            .map(|player| SweepPlayer {
+                player_uuid: uuid::to_string(player.get_id()),
+                player_name: player.get_name(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let labeler_players = if labeler {
+        players.iter().map(labeler_player).collect()
+    } else {
+        Vec::new()
+    };
+    (gate_players, labeler_players)
+}
+
+pub(crate) fn labeler_player(player: &Player) -> LabelerPlayer {
+    let stat =
+        |category: StatisticCategory, id: i32| player.get_statistic(category, id).max(0) as u64;
+    let admin = matches!(
+        player.get_permission_level(),
+        PermissionLevel::One
+            | PermissionLevel::Two
+            | PermissionLevel::Three
+            | PermissionLevel::Four
+    );
+    LabelerPlayer {
+        player_uuid: uuid::to_string(player.get_id()),
+        player_name: player.get_name(),
+        admin,
+        play_time_ticks: stat(StatisticCategory::Custom, CustomStatistic::PlayTime as i32),
+        mob_kills: stat(StatisticCategory::Custom, CustomStatistic::MobKills as i32),
+        deaths: stat(StatisticCategory::Custom, CustomStatistic::Deaths as i32),
+        dragon_kills: stat(StatisticCategory::Killed, ENDER_DRAGON_ID),
+    }
+}
+
+/// The worker reports linked players whose DID left the gate list. Only those
+/// UUIDs are disconnected, and the reason is a fixed, link-free line.
+fn apply_gate_kicks(event: &Value, server: &Server) {
+    let Some(players) = field(event, "JoinGateKicks", "players").and_then(Value::as_array) else {
+        return;
+    };
+    for entry in players {
+        let Some(text) = entry.get("player_uuid").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(id) = uuid::parse(text) else {
+            continue;
+        };
+        if let Some(player) = server.get_player_by_uuid(id) {
+            if let Some(java) = player.as_java() {
+                java.kick(JavaKickOptions::new(TextComponent::text(GATE_SWEEP_DENIED)));
+            } else if let Some(bedrock) = player.as_bedrock() {
+                bedrock.kick(&BedrockKickOptions::new(
+                    BedrockDisconnectReason::Kicked,
+                    GATE_SWEEP_DENIED,
+                ));
+            }
+        }
+    }
+}
+
+/// Apply the worker's composed nickname to the matching online player. The
+/// event carries a canonical UUID, so a rename cannot hit a different player.
+fn apply_player_profile(event: &Value, server: &Server) {
+    let Some(uuid_text) = field_str(event, "PlayerProfile", "player_uuid") else {
+        return;
+    };
+    let Some(name) = field_str(event, "PlayerProfile", "player_name") else {
+        return;
+    };
+    let Some(nickname) = field_str(event, "PlayerProfile", "nickname") else {
+        return;
+    };
+    if nickname == name || nickname.is_empty() {
+        return;
+    }
+    let Some(id) = uuid::parse(uuid_text) else {
+        return;
+    };
+    if let Some(player) = server.get_player_by_uuid(id) {
+        player.set_display_name(TextComponent::text(nickname));
+        player.set_tab_list_name(Some(TextComponent::text(nickname)));
+    }
 }
 
 fn apply_gate_decision(event: &Value, request_id: u64) {
