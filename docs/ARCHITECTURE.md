@@ -366,28 +366,36 @@ zero or several events. So `POST /command` only acknowledges, and the events
 are read from a cursor:
 
 - `POST /command` — body is one JSON `Command` exactly as on a stdio line
-  (serde externally tagged: `"Login"`, `{"PostText":{"text":"hi"}}`),
-  `Content-Type: application/json` required, at most 16 MiB. Replies:
-  `202 {"accepted":true,"cursor":N,"instance":"…"}`, where `N` is the newest
-  event sequence number at the moment the command was queued, so everything it
-  causes has `seq > N`; `400 {"error":"bad_command","message":…}` for a body
-  that does not parse as exactly one command (unlike stdio, nothing is emitted
-  into the event stream); `403 {"error":"command_denied"}` for a command on the
-  deny list; `415 unsupported_media_type`; `413` above the body limit;
+  (serde externally tagged: `"Login"`, `{"PostText":{"text":"hi"}}`), or an
+  additive bridge envelope `{"command":<Command>,"request_id":"..."}` (also
+  accepts `requestId`). The envelope is stripped at the bridge; the worker
+  receives only the inner `Command`, so `atmospheric::{Command,Event}` are
+  unchanged. `Content-Type: application/json` required, at most 16 MiB. Replies:
+  `202 {"accepted":true,"cursor":N,"instance":"…","request_id":"…"}`; when a
+  client id was supplied, the response also includes additive
+  `client_request_id`. `request_id` is bridge-owned, unique per bridge instance
+  and across hot reloads/restarts (`<instance>:<counter>[:sanitized-client-id]`).
+  `N` is the newest event sequence number at the moment the command was queued,
+  so everything it causes has `seq > N`; `400 {"error":"bad_command","message":…}`
+  for a body that does not parse; `403 {"error":"command_denied"}` for a command
+  on the deny list; `415 unsupported_media_type`; `413` above the body limit;
   `503 worker_stopped` once the worker has shut down.
 - `GET /events?after=N&wait_ms=W&limit=L` — every buffered event with
   `seq > N` (default 0), at most `L` (default 256, max 1024). With `W > 0`
   (max 1000) and nothing newer, the request waits until an event arrives,
   the worker stops, or `W` elapses. The cap keeps a host plugin from parking a
   request — and the plugin's WASM store — on a slow worker. Reply:
-  `{"events":[{"seq":1,"event":{"Session":"LoggedOut"}},…],"next":M,"missed":K,"reset":false,"stopped":false,"instance":"…"}`.
-  `event` is byte-for-byte the stdio event JSON. Reads are non-destructive;
-  pass `next` as the next `after`. The journal keeps the newest 4096 events;
-  `missed` counts events newer than `after` that had already been dropped.
-  A cursor ahead of the newest event (left over from an earlier process)
-  restarts from 0 with `reset: true`; sequence numbers restart at 1 per
-  process, and `instance` changes with it, so a client that sees a new
-  `instance` should reset its cursor.
+  `{"events":[{"seq":1,"event":{"Session":"LoggedOut"},"request_id":"...?"},…],"next":M,"missed":K,"reset":false,"stopped":false,"instance":"…"}`.
+  `event` is byte-for-byte the stdio event JSON. `request_id` is an additive
+  optional field on journal entries: present only as a best-effort correlation
+  hint for events observed while a bridge command request was active. It is not
+  a proof of causality and must not be used to replay or act on history; clients
+  should still use `cursor/seq/instance/reset`. Reads are non-destructive; pass
+  `next` as the next `after`. The journal keeps the newest 4096 events; `missed`
+  counts events newer than `after` that had already been dropped. A cursor ahead
+  of the newest event (left over from an earlier process) restarts from 0 with
+  `reset: true`; sequence numbers restart at 1 per process, and `instance`
+  changes with it, so a client that sees a new `instance` should reset its cursor.
 - `GET /state` — `200 {"instance":"…","cursor":N,"join_gate":<event|null>,"session":<event|null>}`.
   Only the latest `JoinGateState` and `Session` events are returned, so a
   plugin that starts or hot-reloads can seed its gate from the snapshot at
